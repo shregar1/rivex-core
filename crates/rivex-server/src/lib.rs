@@ -1,0 +1,387 @@
+mod handler;
+mod listener;
+pub mod security;
+pub mod sync_server;
+pub mod websocket;
+
+pub use handler::{HandlerFn, HandlerResponse};
+pub use security::{
+    CorsConfig, CsrfConfig, HstsConfig, SecurityConfig, TrustedHostsConfig, XssConfig,
+};
+use rivex_middleware::Pipeline;
+use rivex_routing::{ConstRouter, Router};
+use bytes::Bytes;
+use std::collections::HashMap;
+use std::sync::Arc;
+pub use sync_server::{serve_sync, SyncHandlerFn, SyncServerState};
+pub use websocket::{WsConnection, WsHandlerFn};
+
+pub struct Server {
+    router: Router<HandlerFn>,
+    ws_routes: HashMap<String, WsHandlerFn>,
+    pipeline: Pipeline,
+    const_router: ConstRouter,
+    config: ServerConfig,
+    /// Tier 1 security config (CORS, CSRF, HSTS, trusted hosts,
+    /// XSS escaping, body size limit). `None` means no security
+    /// middleware is installed — preserves the pre-Tier-1 default
+    /// for backward compatibility.
+    security: Option<SecurityConfig>,
+    /// Tier 2 observability config (Prometheus, tracing, JSON
+    /// log, health check). Same defaulting semantics as
+    /// `security`: `None` means no observability middleware
+    /// is installed and the existing per-request path is
+    /// unchanged.
+    observability: Option<rivex_middleware::ObservabilityConfig>,
+    /// Tier 4 JWT auth config (optional).
+    jwt_auth: Option<rivex_middleware::JwtAuthConfig>,
+}
+
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+    /// Maximum number of requests per keep-alive connection
+    /// before the server closes it. `0` means unlimited.
+    pub max_requests: u32,
+    /// Idle timeout in seconds before the server closes an
+    /// idle keep-alive connection. `0` means no timeout.
+    pub idle_timeout: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 8000,
+            max_requests: 1000,
+            idle_timeout: 60,
+        }
+    }
+}
+
+impl Server {
+    pub fn new() -> Self {
+        Self {
+            router: Router::new(),
+            ws_routes: HashMap::new(),
+            pipeline: Pipeline::new(),
+            const_router: ConstRouter::new(),
+            config: ServerConfig::default(),
+            security: None,
+            observability: None,
+            jwt_auth: None,
+        }
+    }
+
+    pub fn with_config(config: ServerConfig) -> Self {
+        Self {
+            router: Router::new(),
+            ws_routes: HashMap::new(),
+            pipeline: Pipeline::new(),
+            const_router: ConstRouter::new(),
+            config,
+            security: None,
+            observability: None,
+            jwt_auth: None,
+        }
+    }
+
+    /// Install Tier 1 security middleware (CORS, CSRF, HSTS,
+    /// trusted-host, XSS escaping, body-size cap). Calling more
+    /// than once replaces the previous config; merging is the
+    /// caller's responsibility. All protections are no-ops if
+    /// the corresponding field in `SecurityConfig` is `None`.
+    pub fn with_security(mut self, config: SecurityConfig) -> Self {
+        self.security = Some(config);
+        self
+    }
+
+    /// Install Tier 2 observability middleware. The config is a
+    /// bag of independent flags (one per middleware) so a server
+    /// can run just Prometheus + health-check, or all four, or
+    /// none (default). When `None` is the installed value, the
+    /// observability pipeline is a no-op and Rivex behaves
+    /// exactly as it did pre-Tier-2.
+    pub fn with_observability(
+        mut self,
+        config: rivex_middleware::ObservabilityConfig,
+    ) -> Self {
+        // Eager-init the prometheus registry on the server side
+        // so the `/metrics` endpoint can serve data even on the
+        // first request — the dispatcher still routes through
+        // the health-check / prometheus middleware at request
+        // time, but the state is ready before run() starts.
+        if config.metrics_path.is_some() {
+            rivex_middleware::init_metrics_registry();
+        }
+        if config.json_logging {
+            rivex_middleware::init_tracing_subscriber();
+        }
+        self.observability = Some(config);
+        self
+    }
+
+    /// Install JWT authentication middleware. Every request is
+    /// checked for a valid `Authorization: Bearer <token>` header.
+    /// Invalid / missing tokens receive a 401 response. Valid
+    /// tokens have their decoded claims stored in request
+    /// extensions (`.extension::<JwtClaims>()`).
+    pub fn with_jwt_auth(mut self, config: rivex_middleware::JwtAuthConfig) -> Self {
+        self.jwt_auth = Some(config);
+        self
+    }
+
+    /// Read-only view of the current security config.
+    pub fn security(&self) -> Option<&SecurityConfig> {
+        self.security.as_ref()
+    }
+
+    pub fn add_route(
+        &mut self,
+        method: &str,
+        path: &str,
+        handler: HandlerFn,
+    ) -> Result<(), rivex_routing::InsertError> {
+        self.router.insert(method, path, handler)
+    }
+
+    /// Register a const (pre-baked) response. Same idea as Robyn's
+    /// `ConstRouter` — the response is fully built at registration
+    /// time and the per-request cost is one `Bytes::clone` (refcount
+    /// bump) plus a single `write_all()` syscall on the hot path.
+    pub fn add_const_route(
+        &mut self,
+        method: &str,
+        path: &str,
+        response: rivex_http::RivexResponse,
+    ) -> Result<(), rivex_routing::ConstInsertError> {
+        self.const_router.insert(method, path, response)
+    }
+
+    /// Register a WebSocket handler. The handler is invoked when a request
+    /// arrives with WebSocket upgrade headers on a matching path; it
+    /// receives a [`WsConnection`] wrapping the two halves of the upgraded
+    /// connection (decoded inbound frames + encoded outbound frames) and
+    /// runs until it returns or the peer closes.
+    pub fn add_websocket_route(&mut self, path: &str, handler: WsHandlerFn) {
+        self.ws_routes.insert(path.to_string(), handler);
+    }
+
+    pub fn add_middleware(&mut self, mw: impl rivex_middleware::Middleware) {
+        self.pipeline.add(mw);
+    }
+
+    pub fn add_middleware_arc(&mut self, mw: Arc<dyn rivex_middleware::Middleware>) {
+        self.pipeline.add_arc(mw);
+    }
+
+    pub async fn run(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let addr = format!("{}:{}", self.config.host, self.config.port);
+        let mut pipeline = self.pipeline;
+        // Auto-wire Tier 1 security middlewares (TrustedHosts,
+        // Cors, Csrf, BodyLimit, XssEscaping, Hsts) into the
+        // pipeline when the user installed a security config. The
+        // order matters: cheapest reject checks first.
+        if let Some(sec) = &self.security {
+            if let Some(th) = &sec.trusted_hosts {
+                pipeline.add_at(0, rivex_middleware::TrustedHostsMiddleware::new(
+                    th.allowed.clone(),
+                ));
+            }
+            // CORS preflight must run BEFORE the const_router / trie
+            // dispatch so OPTIONS preflights return 200 even for paths
+            // with no user-registered OPTIONS handler.
+            if let Some(cors) = &sec.cors {
+                pipeline.add_at(
+                    if sec.trusted_hosts.is_some() { 1 } else { 0 },
+                    rivex_middleware::CorsSecurityMiddleware::new(
+                        cors.allow_origins.clone(),
+                        cors.allow_methods.clone(),
+                        cors.max_age,
+                    )
+                    .headers(cors.allow_headers.clone())
+                    .expose(cors.expose_headers.clone())
+                    .credentials(cors.allow_credentials),
+                );
+            }
+            if let Some(csrf) = &sec.csrf {
+                pipeline.add(rivex_middleware::CsrfMiddleware::new(
+                    csrf.cookie_name.clone(),
+                    csrf.header_name.clone(),
+                )
+                .safe_methods(csrf.safe_methods.clone())
+                .enforce(csrf.enforce));
+            }
+            if let Some(max) = sec.max_body_size {
+                pipeline.add(rivex_middleware::BodyLimitMiddleware::new(max));
+            }
+            if let Some(xss) = &sec.xss {
+                if xss.auto_escape_html {
+                    pipeline.add(rivex_middleware::XssEscapingMiddleware::new());
+                }
+            }
+            if let Some(hsts) = &sec.hsts {
+                pipeline.add(rivex_middleware::HstsMiddleware::new(
+                    hsts.max_age,
+                    hsts.include_subdomains,
+                    hsts.preload,
+                ));
+            }
+        }
+        // Auto-wire Tier 2 observability middlewares. Each
+        // enabled flag installs the corresponding middleware on
+        // the request pipeline. The health-check middleware
+        // installs a const-router shortcut so /healthz and
+        // /readyz don't go through the user route table.
+        let mut const_router = self.const_router;
+        if let Some(obs) = &self.observability {
+            if obs.json_logging {
+                pipeline.add(rivex_middleware::JsonLoggingMiddleware::new());
+            }
+            if obs.tracing {
+                pipeline.add(rivex_middleware::TracingMiddleware::new());
+            }
+            if let Some(path) = &obs.metrics_path {
+                pipeline.add(rivex_middleware::PrometheusMetricsMiddleware::new(
+                    path.clone(),
+                ));
+            }
+            if let (Some(live), Some(ready)) =
+                (&obs.liveness_path, &obs.readiness_path)
+            {
+                // Health-check responses go on the const-router
+                // so they bypass the user pipeline entirely. This
+                // guarantees liveness/readiness probes succeed
+                // even when user code panics or hangs.
+                let live_body =
+                    Bytes::from_static(b"{\"status\":\"ok\"}");
+                let mut live_resp = rivex_http::RivexResponse::new(
+                    rivex_http::StatusCode::OK,
+                );
+                live_resp.body = live_body;
+                live_resp.headers.insert(
+                    http::header::CONTENT_TYPE,
+                    rivex_http::HeaderValue::from_static("application/json"),
+                );
+                let _ = const_router.insert("GET", live, live_resp);
+
+                let ready_body =
+                    Bytes::from_static(b"{\"status\":\"ok\"}");
+                let mut ready_resp = rivex_http::RivexResponse::new(
+                    rivex_http::StatusCode::OK,
+                );
+                ready_resp.body = ready_body;
+                ready_resp.headers.insert(
+                    http::header::CONTENT_TYPE,
+                    rivex_http::HeaderValue::from_static("application/json"),
+                );
+                let _ = const_router.insert("GET", ready, ready_resp);
+            }
+        }
+        // Auto-wire Tier 4 JWT auth.
+        if let Some(jwt) = &self.jwt_auth {
+            pipeline.add(rivex_middleware::JwtAuthMiddleware::new(
+                rivex_middleware::JwtAuthConfig {
+                    secret: jwt.secret.clone(),
+                    algorithm: jwt.algorithm.clone(),
+                    issuer: jwt.issuer.clone(),
+                    audience: jwt.audience.clone(),
+                    required: jwt.required,
+                    ..Default::default()
+                },
+            ));
+        }
+        let date_header = Arc::new(rivex_http::DateHeader::spawn());
+        let state = Arc::new(ServerState {
+            router: self.router,
+            ws_routes: self.ws_routes,
+            pipeline,
+            const_router,
+            date_header,
+            security: self.security,
+        });
+        listener::serve(&addr, state).await
+    }
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub(crate) struct ServerState {
+    pub router: Router<HandlerFn>,
+    pub ws_routes: HashMap<String, WsHandlerFn>,
+    pub pipeline: Pipeline,
+    pub const_router: ConstRouter,
+    pub date_header: Arc<rivex_http::DateHeader>,
+    pub security: Option<SecurityConfig>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn dummy_handler() -> HandlerFn {
+        Arc::new(|_req| {
+            Box::pin(async {
+                HandlerResponse::Full(rivex_http::RivexResponse::new(rivex_http::StatusCode::OK))
+            })
+        })
+    }
+
+    #[test]
+    fn test_server_config_default() {
+        let config = ServerConfig::default();
+        assert_eq!(config.host, "127.0.0.1");
+        assert_eq!(config.port, 8000);
+        assert_eq!(config.max_requests, 1000);
+        assert_eq!(config.idle_timeout, 60);
+    }
+
+    #[test]
+    fn test_server_new() {
+        let server = Server::new();
+        assert_eq!(server.config.host, "127.0.0.1");
+        assert_eq!(server.config.port, 8000);
+    }
+
+    #[test]
+    fn test_server_with_config() {
+        let config = ServerConfig {
+            host: "0.0.0.0".to_string(),
+            port: 3000,
+            max_requests: 500,
+            idle_timeout: 30,
+        };
+        let server = Server::with_config(config);
+        assert_eq!(server.config.host, "0.0.0.0");
+        assert_eq!(server.config.port, 3000);
+        assert_eq!(server.config.max_requests, 500);
+        assert_eq!(server.config.idle_timeout, 30);
+    }
+
+    #[test]
+    fn test_server_default() {
+        let server = Server::default();
+        assert_eq!(server.config.host, "127.0.0.1");
+        assert_eq!(server.config.port, 8000);
+    }
+
+    #[test]
+    fn test_add_route() {
+        let mut server = Server::new();
+        let result = server.add_route("GET", "/health", dummy_handler());
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_add_route_duplicate() {
+        let mut server = Server::new();
+        server.add_route("GET", "/health", dummy_handler()).unwrap();
+        let result = server.add_route("GET", "/health", dummy_handler());
+        assert!(result.is_err());
+    }
+}

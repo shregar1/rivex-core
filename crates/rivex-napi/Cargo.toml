@@ -1,0 +1,31 @@
+[package]
+name = "rivex-napi"
+description = "NAPI-RS bindings exposing the Rivex Rust runtime to JavaScript/TypeScript"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors = ["Rivex Contributors <dev@rivex.dev>"]
+keywords = ["napi", "nodejs", "web", "framework", "rust"]
+categories = ["web-programming::http-server", "api-bindings"]
+readme = "README.md"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rivex-http = { workspace = true }
+rivex-routing = { workspace = true }
+rivex-middleware = { workspace = true }
+rivex-server = { workspace = true }
+rivex-ws = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+napi = { workspace = true }
+napi-derive = { workspace = true }
+
+[build-dependencies]
+napi-build = "2"

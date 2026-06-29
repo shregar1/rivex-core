@@ -1,0 +1,22 @@
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "rivex-core"
+version = "0.1.0"
+description = "Rust runtime for the Rivex Python web framework"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: 3",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+]
+
+[tool.maturin]
+manifest-path = "crates/rivex-python/Cargo.toml"
+features = ["pyo3/extension-module"]
+module-name = "rivex_core"
+include = [{ path = "rivex_core.pyi", format = "wheel" }]

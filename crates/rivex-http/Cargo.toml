@@ -1,0 +1,22 @@
+[package]
+name = "rivex-http"
+description = "HTTP request, response, body, multipart, and compression primitives for Rivex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+http = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+memchr = "2"
+hmac = { workspace = true }
+sha2 = { workspace = true }
+base64ct = { workspace = true }
+md-5 = { workspace = true }
+percent-encoding = { workspace = true }
+getrandom = { workspace = true }
+parking_lot = { workspace = true }

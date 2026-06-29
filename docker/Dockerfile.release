@@ -1,0 +1,50 @@
+# ── Rivex Multi-Platform SDK Builder ─────────────────────────────────
+# Builds the FFI shared library for Linux amd64 + arm64.
+#
+# Usage:
+#   docker buildx build --platform linux/amd64,linux/arm64 \
+#     -t rivex/sdk:latest \
+#     -f docker/Dockerfile.release \
+#     --output type=local,dest=dist/ .
+
+FROM --platform=$BUILDPLATFORM rust:1.80-slim-bookworm AS builder
+
+ARG TARGETPLATFORM
+RUN case "$TARGETPLATFORM" in \
+    "linux/amd64")  echo "x86_64-unknown-linux-gnu"   ;; \
+    "linux/arm64")  echo "aarch64-unknown-linux-gnu"   ;; \
+    *)              echo "Unsupported: $TARGETPLATFORM" && exit 1 ;; \
+    esac > /target.txt
+
+WORKDIR /app
+
+# Install cross-compilation tools
+RUN apt-get update && apt-get install -y \
+    libc6-dev \
+    gcc-aarch64-linux-gnu \
+    && if [ "$(cat /target.txt)" = "x86_64-unknown-linux-gnu" ]; then \
+         apt-get install -y gcc-x86-64-linux-gnu; \
+       fi \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy workspace
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ ./crates/
+
+# Build FFI crate for target
+RUN cargo build --release --target "$(cat /target.txt)" -p rivex-ffi
+
+# Export artifacts
+RUN mkdir -p /out/lib
+RUN cp target/$(cat /target.txt)/release/librivex_ffi.so /out/lib/ || true
+RUN cp target/$(cat /target.txt)/release/librivex_ffi.a /out/lib/ || true
+
+# ── Minimal runtime image ────────────────────────────────────────────
+FROM alpine:3.20 AS runtime
+RUN apk add --no-cache libgcc libstdc++
+COPY --from=builder /out/lib/librivex_ffi.so /usr/lib/
+COPY --from=builder /out/lib/librivex_ffi.a /usr/lib/
+
+# ── SDK dist layer ───────────────────────────────────────────────────
+FROM scratch AS export
+COPY --from=builder /out/ /

@@ -1,0 +1,16 @@
+/target
+*.so
+*.dylib
+*.pyd
+*.egg-info
+__pycache__
+dist/
+.venv/
+
+# editor / build cruft
+.DS_Store
+.pytest_cache/
+
+# napi build artifacts (per-platform .node comes from CI release, not committed here)
+crates/rivex-napi/node_modules/
+*.node

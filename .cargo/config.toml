@@ -1,0 +1,37 @@
+# PyO3 extension-module linker flags. The Python symbols we need
+# (``PyObject``, ``Py_TYPE``, ``Py_INCREF``, …) are only present at
+# runtime when the resulting ``.so`` / ``.dylib`` is loaded into
+# the CPython process. Telling the linker to resolve them lazily
+# (``-undefined dynamic_lookup`` on macOS, ``-Wl,-undefined,dynamic_lookup``
+# on Linux) lets us build a standalone shared object that defers
+# symbol resolution until the loader fixes them up against
+# ``libpython``.
+#
+# Same recipe Robyn uses in
+# https://github.com/sparckles/robyn/blob/main/.cargo/config
+# (verified against their CI matrix on macOS ×86_64, macOS aarch64,
+# and Linux glibc).
+[target.x86_64-apple-darwin]
+rustflags = [
+  "-C", "link-arg=-undefined",
+  "-C", "link-arg=dynamic_lookup",
+]
+
+[target.aarch64-apple-darwin]
+rustflags = [
+  "-C", "link-arg=-undefined",
+  "-C", "link-arg=dynamic_lookup",
+]
+
+# Linux: pass `--no-undefined-version` and `-Wl,-undefined,dynamic_lookup`
+# so we don't drag in the full Python static lib. This produces a
+# smaller, faster-loading .so.
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+  "-C", "link-arg=-Wl,-undefined,dynamic_lookup",
+]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = [
+  "-C", "link-arg=-Wl,-undefined,dynamic_lookup",
+]

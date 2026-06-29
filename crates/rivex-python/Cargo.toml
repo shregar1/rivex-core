@@ -1,0 +1,86 @@
+[package]
+name = "rivex-python"
+description = "PyO3 bindings exposing the Rivex Rust runtime to Python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rivex_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+rivex-http = { workspace = true }
+rivex-routing = { workspace = true }
+rivex-middleware = { workspace = true }
+rivex-server = { workspace = true }
+rivex-ws = { workspace = true }
+rivex-asyncapi = { workspace = true }
+pyo3 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+simdutf8 = { workspace = true }
+# Fast number-to-string for the direct PyObject -> JSON-bytes serializer.
+itoa = "1"
+ryu = "1"
+serde = "1"
+# simd-json gives us a "tape" representation we can walk straight into
+# PyObjects without going through serde's Visitor indirection.
+simd-json = "0.14"
+httparse = "1"
+graphql-parser = "0.4"
+crossbeam-channel = "0.5"
+dashmap = "6"
+rayon = "1"
+unicode-normalization = "0.1"
+argon2 = { version = "0.5", features = ["password-hash"] }
+getrandom = { workspace = true }
+bcrypt = "0.16"
+base64ct = { workspace = true }
+percent-encoding = { workspace = true }
+regex = { workspace = true }
+url = "2"
+uuid = { version = "1", features = ["v4", "v7"] }
+ulid = "1"
+nanoid = "0.4"
+jsonschema = "0.29"
+chrono = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", features = ["simple"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+crc32fast = "1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+ipnet = "2"
+# Serialization
+rmp-serde = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+csv = "1"
+quick-xml = { version = "0.37", features = ["serialize"] }
+# Compression
+flate2 = "1"
+brotli = "7"
+zstd = "0.13"
+lz4_flex = "0.11"
+# Text
+pulldown-cmark = "0.12"
+similar = "2"
+# Validation
+ammonia = "4"
+# Encoding
+jsonwebtoken = "9"
+cookie = { version = "0.18", features = ["percent-encode"] }
+# Datetime
+croner = "2"
+chrono-tz = "0.10"
+# Data structures
+md-5 = "0.10"
+# File/IO
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }

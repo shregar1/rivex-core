@@ -1,0 +1,218 @@
+# Rivex SDK Multi-Language Release Pipeline
+#
+# This workflow builds the Rivex Rust core for every supported language
+# and platform, runs all tests, and publishes artifacts.
+#
+# Triggered on:
+#   - Push to main (build + test)
+#   - Tag v* (build + test + publish)
+#   - Manual dispatch
+
+name: SDK Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to registries'
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ── 1. Rust Workspace ────────────────────────────────────────────
+  rust-workspace:
+    name: "Rust workspace — ${{ matrix.target }}"
+    strategy:
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+    runs-on: ${{ contains(matrix.target, 'macos') && 'macos-latest' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+      - run: cargo test --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/
+
+  # ── 2. FFI (C ABI) Library ──────────────────────────────────────
+  ffi-library:
+    name: "FFI — ${{ matrix.target }}"
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            ext: so
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            ext: so
+          - target: x86_64-apple-darwin
+            os: macos-13
+            ext: dylib
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            ext: dylib
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }} -p rivex-ffi
+      - run: cargo test --release -p rivex-ffi
+      - name: Build headers
+        run: |
+          cargo install cbindgen 2>/dev/null || true
+          cbindgen --config cbindgen.toml --crate rivex-ffi --output include/rivex.h
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffi-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/librivex_ffi.${{ matrix.ext }}
+            target/${{ matrix.target }}/release/librivex_ffi.a
+            include/rivex.h
+
+  # ── 3. Python Wheel ──────────────────────────────────────────────
+  python-wheel:
+    name: "Python — ${{ matrix.target }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build wheel
+        run: |
+          pip install maturin
+          cd crates/rivex-python
+          maturin build --release --target ${{ matrix.target }} --out ../../dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel-${{ matrix.target }}
+          path: dist/*.whl
+
+  # ── 4. Node.js Addon ─────────────────────────────────────────────
+  node-addon:
+    name: "Node.js — ${{ matrix.target }}"
+    strategy:
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build native addon
+        run: |
+          npm install -g @napi-rs/cli
+          cd crates/rivex-napi
+          napi build --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-addon-${{ matrix.target }}
+          path: crates/rivex-napi/*.node
+
+  # ── 5. Go Module ─────────────────────────────────────────────────
+  go-module:
+    name: "Go — ${{ matrix.target }}"
+    strategy:
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: Build FFI + headers
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p rivex-ffi
+          cargo install cbindgen 2>/dev/null || true
+          cbindgen --config cbindgen.toml --crate rivex-ffi --output include/rivex.h
+      - name: Copy to Go SDK
+        run: |
+          mkdir -p sdk/go/lib/
+          cp target/${{ matrix.target }}/release/librivex_ffi.so sdk/go/lib/
+          cp include/rivex.h sdk/go/lib/
+      - name: Test Go SDK
+        run: |
+          cd sdk/go
+          CGO_LDFLAGS="-L$(pwd)/lib" go test -v ./...
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-sdk-${{ matrix.target }}
+          path: sdk/go/
+
+  # ── 6. Docker Multi-Platform Build ───────────────────────────────
+  docker-build:
+    name: "Docker — multi-arch"
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            rivex/sdk:${{ github.ref_name }}
+            rivex/sdk:latest
+          outputs: type=registry
+
+  # ── 7. Release ───────────────────────────────────────────────────
+  release:
+    name: "Release — aggregate artifacts"
+    needs: [ffi-library, python-wheel, node-addon, go-module]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/
+      - name: Create release tarball
+        run: tar czf rivex-sdk-${{ github.ref_name }}.tar.gz dist/
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: rivex-sdk-${{ github.ref_name }}.tar.gz
+          generate_release_notes: true

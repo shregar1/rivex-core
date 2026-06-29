@@ -1,0 +1,31 @@
+[package]
+name = "rivex-server"
+description = "Tokio + Hyper HTTP server for Rivex with HTTP/1.1 and HTTP/2 support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rivex-http = { workspace = true }
+rivex-routing = { workspace = true }
+rivex-middleware = { workspace = true }
+rivex-ws = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+tokio = { workspace = true }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-graceful"] }
+http-body = "1"
+http-body-util = "0.1"
+tracing = { workspace = true }
+socket2 = "0.6"
+libc = "0.2"
+httparse = "1"
+simdutf8 = { workspace = true }
+crossbeam-channel = "0.5"
+rivex-plugins = { workspace = true, optional = true }
+
+[features]
+default = []
+rivex-io-uring = ["dep:rivex-plugins"]

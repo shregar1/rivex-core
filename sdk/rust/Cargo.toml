@@ -1,0 +1,29 @@
+[package]
+name = "rivex-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rivex Rust-native SDK — re-export of all core crates for Rust consumers"
+repository.workspace = true
+keywords = ["web", "framework", "http", "server", "rust"]
+categories = ["web-programming::http-server"]
+
+[dependencies]
+rivex-http = { workspace = true }
+rivex-routing = { workspace = true }
+rivex-middleware = { workspace = true }
+rivex-ws = { workspace = true }
+rivex-server = { workspace = true }
+rivex-openapi = { workspace = true }
+rivex-asyncapi = { workspace = true }
+
+# Re-export key types for convenience
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+http = { workspace = true }
+bytes = { workspace = true }
+
+[lib]
+name = "rivex_sdk"
+path = "src/lib.rs"

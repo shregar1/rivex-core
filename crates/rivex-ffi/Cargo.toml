@@ -1,0 +1,73 @@
+[package]
+name = "rivex-ffi"
+description = "C ABI FFI bindings exposing the Rivex Rust runtime to Go, Ruby, and other languages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors = ["Rivex Contributors <dev@rivex.dev>"]
+keywords = ["ffi", "web", "framework", "http", "rust"]
+categories = ["web-programming::http-server", "api-bindings"]
+readme = "README.md"
+
+[lib]
+name = "rivex_ffi"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+rivex-http = { workspace = true }
+rivex-routing = { workspace = true }
+rivex-middleware = { workspace = true }
+rivex-server = { workspace = true }
+rivex-ws = { workspace = true }
+rivex-asyncapi = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Utility dependencies for password hashing, text processing, validation, etc.
+argon2 = { version = "0.5", features = ["password-hash"] }
+getrandom = { workspace = true }
+bcrypt = "0.16"
+unicode-normalization = "0.1"
+base64ct = { workspace = true }
+regex = { workspace = true }
+url = "2"
+chrono = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", features = ["simple"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+dashmap = "6"
+crc32fast = "1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+ipnet = "2"
+uuid = { version = "1", features = ["v4", "v7"] }
+ulid = "1"
+nanoid = "0.4"
+# New utility module dependencies
+serde_yaml = "0.9"
+toml = "0.8"
+csv = "1"
+flate2 = "1"
+brotli = "7"
+zstd = "0.13"
+lz4_flex = "0.11"
+pulldown-cmark = "0.12"
+ammonia = "4"
+croner = "2"
+chrono-tz = "0.10"
+md5 = { package = "md-5", version = "0.10" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# Additional dependencies for full feature parity
+rmp-serde = "1"
+quick-xml = { version = "0.37", features = ["serialize"] }
+similar = "2"
+graphql-parser = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+httparse = "1"
+cookie = { version = "0.18", features = ["percent-encode"] }
+jsonwebtoken = "9"

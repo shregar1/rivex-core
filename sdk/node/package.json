@@ -1,0 +1,39 @@
+{
+  "name": "rivex",
+  "version": "0.1.0",
+  "description": "Rivex — high-performance Rust-powered HTTP engine for Node.js",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "rivex.linux-x64-gnu.node",
+    "rivex.linux-arm64-gnu.node",
+    "rivex.darwin-x64.node",
+    "rivex.darwin-arm64.node",
+    "rivex.win32-x64-msvc.node"
+  ],
+  "scripts": {
+    "build": "napi build --release --platform",
+    "test": "node test.js",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "napi": {
+    "name": "rivex",
+    "triples": {
+      "defaults": true,
+      "additional": [
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin"
+      ]
+    }
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rivex-dev/core.rivex.vexarr.com"
+  },
+  "license": "MIT"
+}
