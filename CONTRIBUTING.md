@@ -26,8 +26,8 @@ crates/
 
 ```bash
 # Clone the repository
-git clone https://github.com/rivex-dev/core.rivex.vexarr.com.git
-cd core.rivex.vexarr.com
+git clone https://github.com/shregar1/rivex-core.git
+cd rivex-core
 
 # Run all tests
 cargo test --workspace

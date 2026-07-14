@@ -115,7 +115,7 @@ test: ## Run all Rust tests
 	$(CARGO) test --workspace --release
 
 test-python: ## Run Python tests
-	cd ../python.rivex.vexarr.com && python -m pytest tests/ -x -q
+	cd ../rivex-python && python -m pytest tests/ -x -q
 
 test-go: ## Run Go SDK tests
 	cd sdk/go && $(GO) test ./...

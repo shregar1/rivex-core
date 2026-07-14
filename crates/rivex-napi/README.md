@@ -1,6 +1,6 @@
 # rivex-napi
 
-[NAPI-RS](https://napi.rs) bindings for the [Rivex](https://rivex.dev) Rust HTTP runtime.
+[NAPI-RS](https://napi.rs) bindings for the [Rivex](https://github.com/shregar1/rivex-core) Rust HTTP runtime.
 
 This crate exposes the Rivex server to Node.js via NAPI, powering the `rivex` npm package with native Rust performance.
 

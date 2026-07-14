@@ -6,7 +6,7 @@
 //
 // Usage:
 //
-//	import "github.com/rivex-dev/rivex-go"
+//	import "github.com/shregar1/rivex-go"
 //
 //	server := rivex.NewServer()
 //	server.AddRoute("GET", "/hello", func(req rivex.Request) rivex.Response {

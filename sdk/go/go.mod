@@ -1,3 +1,3 @@
-module github.com/rivex-dev/rivex-go
+module github.com/shregar1/rivex-go
 
 go 1.22

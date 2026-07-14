@@ -79,7 +79,7 @@ jobs:
   # separately):
   #   • rivex-ffi  → librivex_ffi.a / .dylib / .dll  (consumed by Go + Ruby)
   #   • rivex-napi → rivex-native prebuilt .node packages (consumed by JS)
-  # The Python wheel is built from the Python SDK repo (python.rivex.vexarr.com)
+  # The Python wheel is built from the Python SDK repo (rivex-python)
   # via maturin against this crate, so it is not built here.
 
   build-ffi:

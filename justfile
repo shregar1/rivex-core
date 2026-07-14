@@ -29,7 +29,7 @@ build-python:
 # ``-undefined dynamic_lookup`` so the extension can be loaded by the
 # Python interpreter at runtime without statically linking libpython.
 develop-python:
-    cd ../python.rivex.vexarr.com && \
+    cd ../rivex-python && \
       RUSTFLAGS="-C link-arg=-undefined -C link-arg=dynamic_lookup" \
       maturin develop --release
 

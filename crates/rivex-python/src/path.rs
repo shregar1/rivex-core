@@ -15,7 +15,7 @@
 //!      "root" path) so callers don't have to special-case it.
 //!
 //! These rules match the Python `_join_paths` in
-//! `python.rivex.vexarr.com/src/rivex/routing.py`. Do not change them
+//! `rivex-python/src/rivex/routing.py`. Do not change them
 //! unilaterally — the C-ABI / Go / TS / Ruby surfaces all depend on the
 //! same composition.
 

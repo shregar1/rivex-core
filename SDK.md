@@ -11,7 +11,7 @@ underlying engine — every function call is backed by Rust.
 | **Rust** | `rivex-sdk` | Native re-export crate | Native |
 | **Python** | `rivex` (PyPI) | PyO3 (`rivex_core` extension bundled inside the wheel) | Production |
 | **Node.js** | `rivex` (npm) | NAPI-RS `.node` addon | Production |
-| **Go** | `github.com/rivex-dev/rivex-go` | CGo over `librivex_ffi` | Stable |
+| **Go** | `github.com/shregar1/rivex-go` | CGo over `librivex_ffi` | Stable |
 | **Ruby** | `rivex` (gem) | FFI over `librivex_ffi` | Stable |
 | **C / C++** | `rivex_ffi.h` + `librivex_ffi` | Direct C ABI calls | Stable |
 
@@ -45,7 +45,7 @@ make docker-build
 
 ```toml
 [dependencies]
-rivex-sdk = { git = "https://github.com/rivex-dev/core.rivex.vexarr.com" }
+rivex-sdk = { git = "https://github.com/shregar1/rivex-core" }
 ```
 
 ```rust
@@ -94,11 +94,11 @@ const token = rivex.jwtEncode('{"sub":"123"}', 'secret', 3600);
 ### Go
 
 ```bash
-go get github.com/rivex-dev/rivex-go
+go get github.com/shregar1/rivex-go
 ```
 
 ```go
-import "github.com/rivex-dev/rivex-go"
+import "github.com/shregar1/rivex-go"
 
 hash := rivex.HashPassword("my-password")
 println(rivex.VerifyPassword("my-password", hash)) // true
@@ -181,7 +181,7 @@ All languages expose these capabilities:
 ## Directory Structure
 
 ```
-core.rivex.vexarr.com/
+rivex-core/
 ├── crates/
 │   ├── rivex-http/        # Foundation HTTP primitives
 │   ├── rivex-routing/     # Route matching (matchit trie + const-route cache)

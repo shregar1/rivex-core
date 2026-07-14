@@ -2,7 +2,7 @@
 
 **The Rust-powered HTTP runtime that drives every Rivex SDK.**
 
-[![CI](https://github.com/rivex-dev/core.rivex.vexarr.com/actions/workflows/ci.yml/badge.svg)](https://github.com/rivex-dev/core.rivex.vexarr.com/actions/workflows/ci.yml)
+[![CI](https://github.com/shregar1/rivex-core/actions/workflows/ci.yml/badge.svg)](https://github.com/shregar1/rivex-core/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org)
 
@@ -222,7 +222,7 @@ Every Rivex SDK is a thin, idiomatic binding over this **Rust core (`rivex-core`
 | Core runtime | `rivex-core` | Rust |
 | Python SDK | `rivex` | Python ≥ 3.10 |
 | TypeScript / JavaScript SDK | `rivex` | TypeScript / Node |
-| Go SDK | `github.com/rivex-dev/rivex-go` | Go |
+| Go SDK | `github.com/shregar1/rivex-go` | Go |
 | Ruby SDK | `rivex` | Ruby |
 | CLI | `rivex-cli` | Python |
 

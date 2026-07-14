@@ -1,6 +1,6 @@
 # rivex-ffi
 
-C ABI FFI bindings for the [Rivex](https://rivex.dev) Rust HTTP runtime.
+C ABI FFI bindings for the [Rivex](https://github.com/shregar1/rivex-core) Rust HTTP runtime.
 
 This crate exposes the Rivex server, router, and middleware pipeline through a stable C ABI, enabling language bindings for Go (via CGo), Ruby (via FFI gem), and any other language with C interop.
 
