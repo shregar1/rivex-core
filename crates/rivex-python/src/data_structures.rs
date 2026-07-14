@@ -263,12 +263,14 @@ impl SortedSet {
         sorted
     }
 
-    /// Get members with scores in range [min_score, max_score].
+    /// Get members with scores in range [min_score, max_score], sorted by score ascending.
     fn range_by_score(&self, min_score: f64, max_score: f64) -> Vec<(String, f64)> {
-        self.map.iter()
+        let mut result: Vec<(String, f64)> = self.map.iter()
             .filter(|(_, &s)| s >= min_score && s <= max_score)
             .map(|(k, &v)| (k.clone(), v))
-            .collect()
+            .collect();
+        result.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        result
     }
 
     fn len(&self) -> usize {

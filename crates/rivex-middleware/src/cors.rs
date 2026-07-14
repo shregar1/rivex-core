@@ -49,22 +49,41 @@ impl CorsMiddleware {
         self
     }
 
-    fn apply_origin_header(&self, response: &mut RivexResponse, req_origin: Option<&str>) {
-        // Per spec, Access-Control-Allow-Origin must be exactly one origin or "*"
-        let origin_value = if self.allow_origins.iter().any(|o| o == "*") {
+    /// Compute the `Access-Control-Allow-Origin` value for the given request
+    /// origin, or `None` if the request should be denied / left without an
+    /// ACAO header (the secure default when the request origin is not in the
+    /// allow list).
+    fn resolve_allow_origin(&self, req_origin: Option<&str>) -> Option<String> {
+        let has_wildcard = self.allow_origins.iter().any(|o| o == "*");
+        if has_wildcard {
             if self.allow_credentials {
-                // Wildcard + credentials is invalid; reflect the request origin instead
-                req_origin.unwrap_or("*").to_string()
+                // Per spec, "*" + credentials is invalid; reflect the
+                // request origin instead so the browser will enforce it.
+                req_origin.map(str::to_string)
             } else {
-                "*".to_string()
+                Some("*".to_string())
             }
         } else {
-            let origin = req_origin.unwrap_or("");
-            if self.allow_origins.iter().any(|o| o == origin) {
-                origin.to_string()
-            } else {
-                self.allow_origins.first().cloned().unwrap_or_default()
+            match req_origin {
+                Some(origin) if self.allow_origins.iter().any(|o| o == origin) => {
+                    Some(origin.to_string())
+                }
+                // Request origin is not in the allow list (or there is no
+                // request origin at all). Do NOT silently pick a fallback
+                // origin from the list — that violates least surprise and
+                // has been a source of CORS misconfigurations. Omit the
+                // header entirely so non-browser clients don't see a
+                // misleading `Access-Control-Allow-Origin`.
+                _ => None,
             }
+        }
+    }
+
+    fn apply_origin_header(&self, response: &mut RivexResponse, req_origin: Option<&str>) {
+        // Per spec, Access-Control-Allow-Origin must be exactly one origin or "*"
+        let Some(origin_value) = self.resolve_allow_origin(req_origin) else {
+            // Origin not allowed — emit no ACAO header at all.
+            return;
         };
 
         if let Ok(v) = HeaderValue::from_str(&origin_value) {
@@ -313,5 +332,78 @@ mod tests {
             .to_str()
             .unwrap();
         assert_eq!(creds, "true");
+    }
+
+    #[tokio::test]
+    async fn test_untrusted_origin_omits_acao_header() {
+        // Regression for CORS origin bypass: when the request origin is
+        // NOT in the allow list, do NOT silently echo a fallback origin
+        // from the list. The secure default is to omit the
+        // `Access-Control-Allow-Origin` header entirely.
+        let cors = CorsMiddleware::permissive().origins(&["https://myapp.com"]);
+        let req = make_request(Method::GET, Some("https://evil.com"));
+        let ep = endpoint();
+        let next = Next::new(&[], &ep);
+        let resp = cors.process(req, next).await;
+
+        assert!(
+            resp.headers
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "ACAO must be absent for untrusted origin, got: {:?}",
+            resp.headers
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .map(|v| v.to_str().unwrap().to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_untrusted_origin_preflight_omits_acao_header() {
+        let cors = CorsMiddleware::permissive().origins(&["https://myapp.com"]);
+        let req = make_request(Method::OPTIONS, Some("https://evil.com"));
+        let ep = endpoint();
+        let next = Next::new(&[], &ep);
+        let resp = cors.process(req, next).await;
+
+        assert!(resp
+            .headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+        // Preflight without an allowed origin should NOT leak
+        // Allow-Methods/Allow-Headers/Allow-Credentials either, since
+        // the request is being refused.
+        assert!(resp
+            .headers
+            .get(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn test_resolve_allow_origin_no_wildcard_no_match() {
+        let cors = CorsMiddleware::permissive().origins(&["https://myapp.com"]);
+        assert_eq!(cors.resolve_allow_origin(Some("https://evil.com")), None);
+        assert_eq!(cors.resolve_allow_origin(None), None);
+        assert_eq!(
+            cors.resolve_allow_origin(Some("https://myapp.com")),
+            Some("https://myapp.com".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_resolve_allow_origin_wildcard_no_credentials() {
+        let cors = CorsMiddleware::permissive();
+        assert_eq!(cors.resolve_allow_origin(Some("https://evil.com")), Some("*".to_string()));
+        assert_eq!(cors.resolve_allow_origin(None), Some("*".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_allow_origin_wildcard_with_credentials() {
+        let cors = CorsMiddleware::permissive().credentials(true);
+        assert_eq!(
+            cors.resolve_allow_origin(Some("https://evil.com")),
+            Some("https://evil.com".to_string())
+        );
+        // No origin header — wildcard+creds can't use "*" so we omit.
+        assert_eq!(cors.resolve_allow_origin(None), None);
     }
 }

@@ -27,10 +27,7 @@ pub struct CachedResponse {
     /// **Pre-encoded HTTP/1.1 wire bytes** (status line + headers +
     /// `\r\n\r\n` + body), computed once at insert time. The const-route
     /// fast path in the sync server uses this to do a single
-    /// `write_all()` syscall per request — skipping the per-request
-    /// Vec allocation, header iteration, content-length `to_string`,
-    /// and multiple `write_all` calls that the old
-    /// `write_response_keep_alive` did.
+    /// `write_all()` syscall per request.
     pub pre_encoded_http11: bytes::Bytes,
 }
 
@@ -107,6 +104,19 @@ impl ConstRouter {
 
     pub fn len(&self) -> usize {
         self.by_method.values().map(|m| m.len()).sum()
+    }
+
+    /// All registered HTTP methods (uppercase), for iteration.
+    pub fn methods(&self) -> Vec<String> {
+        self.by_method.keys().cloned().collect()
+    }
+
+    /// All registered paths for a given method, for iteration.
+    pub fn paths(&self, method: &str) -> Vec<String> {
+        self.by_method
+            .get(method)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
     }
 }
 

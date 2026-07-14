@@ -311,9 +311,10 @@ because:
 | **Dependency overrides** | ✓ `app.dependency_overrides[...]` | ~ | Rivex stronger |
 | **Graceful shutdown** | ✓ | ~ | Rivex stronger |
 | **HTTP/2 keep-alive tuning** | ✓ (max requests, idle timeout — async server) | ~ | Both partial |
-| **io_uring** | ✓ (plugin: `rivex-plugins/src/io_uring.rs`) | ✗ | Rivex has it |
+| **io_uring (zero-copy file→socket)** | ✓ (plugin: `rivex-plugins/src/io_uring.rs`, Linux 5.6+) | ✗ | Rivex has it |
+| **io_uring event loop (sync server)** | ✓ (plugin: `rivex-plugins/src/io_uring_loop.rs`, Linux 5.6+) | ✗ | Rivex has it |
 | **Fiber-per-connection sync engine** | ✓ (plugin: `rivex-plugins/src/fiber_engine.rs`) | ✗ | Rivex has it |
-| **HTTP/3 plugin** | ✓ (`rivex-plugins/src/http3.rs`) | ✗ | Rivex has it |
+| **HTTP/3 plugin** | ✓ (`rivex-plugins/src/http3.rs`, `quinn` + `h3`) | ✗ | Rivex has it |
 | **HTMX integration** | ✓ (full) | ✗ | Rivex has it |
 | **Templates with htmx** | ✓ | ✗ | Rivex has it |
 

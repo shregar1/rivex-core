@@ -32,7 +32,7 @@ build:
 # ── Individual language targets ───────────────────────────────────────
 
 build-python: ## Build Python wheel via maturin
-	cd crates/rivex-python && maturin build --release --out ../../dist/
+	maturin build --release --out dist/
 
 build-node: ## Build Node.js native addon via napi-rs
 	cd crates/rivex-napi && $(CARGO) build --release && \

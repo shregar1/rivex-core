@@ -74,10 +74,24 @@ pub enum ResponseBody {
     Const(ConstBody),
 }
 
+impl Clone for ResponseBody {
+    fn clone(&self) -> Self {
+        match self {
+            ResponseBody::Full(f) => ResponseBody::Full(f.clone()),
+            // Stream is never cloned — it only exists during a streaming
+            // response. If we ever hit this, it's a bug. But we can't
+            // clone a mpsc::Receiver, so we return an empty Full.
+            ResponseBody::Stream(_) => ResponseBody::Full(Full::new(Bytes::new())),
+            ResponseBody::Const(c) => ResponseBody::Const(c.clone()),
+        }
+    }
+}
+
 /// `http_body::Body` adapter for the const-route fast path. Emits
 /// the pre-built body bytes in a single data frame. Used by the
 /// listener to avoid the per-request allocation of building a
 /// `RivexResponse` and copying headers.
+#[derive(Clone)]
 pub struct ConstBody(pub Bytes);
 
 impl Body for ConstBody {

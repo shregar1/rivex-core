@@ -432,12 +432,13 @@ impl PyConnectionPool {
 
 #[pyfunction]
 #[pyo3(signature = (data, preferred="json"))]
-fn ws_codec_encode(data: &str, preferred: &str) -> PyResult<Vec<u8>> {
+fn ws_codec_encode(py: Python<'_>, data: &str, preferred: &str) -> PyResult<PyObject> {
     let parsed: serde_json::Value =
         serde_json::from_str(data)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("invalid JSON: {}", e)))?;
-    codec_encode(&parsed, preferred)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e))
+    let result = codec_encode(&parsed, preferred)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e))?;
+    Ok(pyo3::types::PyBytes::new_bound(py, &result).into())
 }
 
 #[pyfunction]

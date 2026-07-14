@@ -6,7 +6,7 @@
 //! so Python can `json.loads()` / `json.dumps()` on either side.
 
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyList};
 
 // ---------------------------------------------------------------------------
 // Helpers: serde_json::Value <-> PyObject
@@ -115,14 +115,15 @@ fn json_stringify_pretty(obj: &Bound<'_, pyo3::PyAny>) -> PyResult<String> {
 /// Parses the JSON string to `serde_json::Value`, then serializes to msgpack.
 #[pyfunction]
 #[pyo3(signature = (json_str))]
-fn msgpack_encode(py: Python<'_>, json_str: &str) -> PyResult<Vec<u8>> {
+fn msgpack_encode(py: Python<'_>, json_str: &str) -> PyResult<PyObject> {
     let json_str = json_str.to_string();
-    py.allow_threads(move || {
+    let result = py.allow_threads(move || {
         let val: serde_json::Value = serde_json::from_str(&json_str)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         rmp_serde::to_vec(&val)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Decode MessagePack bytes to a JSON string.

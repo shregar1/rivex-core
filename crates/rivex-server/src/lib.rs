@@ -12,6 +12,7 @@ use rivex_middleware::Pipeline;
 use rivex_routing::{ConstRouter, Router};
 use bytes::Bytes;
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::Arc;
 pub use sync_server::{serve_sync, SyncHandlerFn, SyncServerState};
 pub use websocket::{WsConnection, WsHandlerFn};
@@ -292,6 +293,13 @@ impl Server {
             ));
         }
         let date_header = Arc::new(rivex_http::DateHeader::spawn());
+
+        // Pre-build hyper::Response for each const route so the per-request
+        // cost in the async listener is a single HashMap probe + Response clone
+        // (Arc refcount bumps), not a header iteration + HeaderName parsing +
+        // StatusCode construction + DATE header formatting.
+        let const_hyper_responses = build_const_hyper_responses(&const_router, &date_header);
+
         let state = Arc::new(ServerState {
             router: self.router,
             ws_routes: self.ws_routes,
@@ -299,6 +307,7 @@ impl Server {
             const_router,
             date_header,
             security: self.security,
+            const_hyper_responses,
         });
         listener::serve(&addr, state).await
     }
@@ -317,6 +326,13 @@ pub(crate) struct ServerState {
     pub const_router: ConstRouter,
     pub date_header: Arc<rivex_http::DateHeader>,
     pub security: Option<SecurityConfig>,
+    /// Pre-built `hyper::Response` for each const route, keyed by
+    /// `(method_uppercase, path)`. Built once at `serve()` startup so
+    /// the per-request cost is a `HashMap` probe + `Response::clone()`
+    /// (Arc refcount bumps) instead of re-iterating headers, re-parsing
+    /// `HeaderName`/`HeaderValue`, and constructing a new `Response`
+    /// on every request.
+    pub const_hyper_responses: HashMap<(String, String), hyper::Response<crate::handler::ResponseBody>>,
 }
 
 #[cfg(test)]
@@ -359,6 +375,78 @@ mod tests {
         let server = Server::with_config(config);
         assert_eq!(server.config.host, "0.0.0.0");
         assert_eq!(server.config.port, 3000);
+        assert_eq!(server.config.max_requests, 500);
+        assert_eq!(server.config.idle_timeout, 30);
+    }
+
+    #[test]
+    fn test_server_default() {
+        let server = Server::default();
+        assert_eq!(server.config.host, "127.0.0.1");
+        assert_eq!(server.config.port, 8000);
+    }
+}
+
+/// Build a `HashMap<(method, path), hyper::Response>` for every const route.
+/// Called once at server startup. Each entry is a fully-built hyper::Response
+/// with status, headers (including DATE, content-type, content-length), and
+/// a `ResponseBody::Const` body. The per-request cost in the async listener
+/// is then just a HashMap probe + `Response::clone()` (Arc refcount bumps).
+fn build_const_hyper_responses(
+    const_router: &ConstRouter,
+    date_header: &rivex_http::DateHeader,
+) -> HashMap<(String, String), hyper::Response<crate::handler::ResponseBody>> {
+    let mut out = HashMap::new();
+    let date_bytes = date_header.as_bytes();
+
+    for method in const_router.methods() {
+        for path in const_router.paths(&method) {
+            if let Some(cached) = const_router.get(
+                &rivex_http::Method::from_str(&method).unwrap_or(rivex_http::Method::GET),
+                &path,
+            ) {
+                let mut resp = hyper::Response::new(crate::handler::ResponseBody::Const(
+                    crate::handler::ConstBody(cached.body.clone()),
+                ));
+                *resp.status_mut() = hyper::StatusCode::from_u16(cached.status.as_u16())
+                    .unwrap_or(hyper::StatusCode::OK);
+                let headers = resp.headers_mut();
+                for (name, value) in cached.headers.iter() {
+                    if let (Ok(n), Ok(v)) = (
+                        hyper::http::HeaderName::from_bytes(name.as_str().as_bytes()),
+                        hyper::http::HeaderValue::from_bytes(value.as_bytes()),
+                    ) {
+                        headers.append(n, v);
+                    }
+                }
+                if let Ok(v) = hyper::http::HeaderValue::from_bytes(&date_bytes) {
+                    headers.insert(hyper::http::header::DATE, v);
+                }
+                out.insert((method.clone(), path.clone()), resp);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn dummy_handler() -> HandlerFn {
+        Arc::new(|_req| {
+            Box::pin(async {
+                HandlerResponse::Full(rivex_http::RivexResponse::ok("ok"))
+            })
+        })
+    }
+
+    #[test]
+    fn test_server_new() {
+        let server = Server::new();
+        assert_eq!(server.config.host, "127.0.0.1");
+        assert_eq!(server.config.port, 8000);
         assert_eq!(server.config.max_requests, 500);
         assert_eq!(server.config.idle_timeout, 30);
     }

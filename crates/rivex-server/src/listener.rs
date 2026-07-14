@@ -278,6 +278,22 @@ pub(crate) async fn serve(
                                 _ => None,
                             };
                             if let Some(m) = method_str {
+                                let m_str = m.as_str().to_string();
+                                let p_str = req.uri().path().to_string();
+                                // ── CONST-ROUTE ULTRA-FAST PATH ──
+                                // Pre-built hyper::Response lookup: O(1) HashMap
+                                // probe + Response::clone() (Arc refcount bumps).
+                                // Zero header parsing, zero StatusCode construction,
+                                // zero DATE formatting — all done once at startup.
+                                if let Some(prebuilt) =
+                                    state.const_hyper_responses.get(&(m_str, p_str))
+                                {
+                                    return Ok::<_, std::convert::Infallible>(
+                                        prebuilt.clone(),
+                                    );
+                                }
+                                // Fall back to the const_router for paths we
+                                // didn't pre-build (shouldn't happen, but safe).
                                 if let Some(cached) =
                                     state.const_router.get(&m, req.uri().path())
                                 {
@@ -290,10 +306,6 @@ pub(crate) async fn serve(
                                     );
                                     *resp.status_mut() = hyper::StatusCode::from_u16(status_code)
                                         .unwrap_or(hyper::StatusCode::OK);
-                                    // Copy the const route's headers (content-type,
-                                    // etc.) onto the response. Hyper adds its own
-                                    // Content-Length from the body's size_hint, so
-                                    // we don't have to set that ourselves.
                                     let headers = resp.headers_mut();
                                     for (name, value) in cached.headers.iter() {
                                         if let (Ok(n), Ok(v)) = (

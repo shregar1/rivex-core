@@ -1,12 +1,13 @@
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyList};
 use std::io::{Read, Write, Cursor};
 
 // ── Image resize ─────────────────────────────────────────────────
 
 #[pyfunction]
 #[pyo3(signature = (data, width, height, format="png"))]
-fn image_resize(py: Python<'_>, data: Vec<u8>, width: u32, height: u32, format: &str) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn image_resize(py: Python<'_>, data: Vec<u8>, width: u32, height: u32, format: &str) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let img = image::load_from_memory(&data)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("failed to load image: {}", e)))?;
         let resized = img.resize(width, height, image::imageops::FilterType::Lanczos3);
@@ -21,13 +22,14 @@ fn image_resize(py: Python<'_>, data: Vec<u8>, width: u32, height: u32, format: 
         resized.write_to(&mut buf, fmt)
             .map_err(|e| pyo3::exceptions::PyIOError::new_err(format!("failed to encode: {}", e)))?;
         Ok(buf.into_inner())
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 #[pyfunction]
 #[pyo3(signature = (data, max_width, max_height, format="png"))]
-fn image_thumbnail(py: Python<'_>, data: Vec<u8>, max_width: u32, max_height: u32, format: &str) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn image_thumbnail(py: Python<'_>, data: Vec<u8>, max_width: u32, max_height: u32, format: &str) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let img = image::load_from_memory(&data)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("failed to load image: {}", e)))?;
         let thumb = img.thumbnail(max_width, max_height);
@@ -42,7 +44,8 @@ fn image_thumbnail(py: Python<'_>, data: Vec<u8>, max_width: u32, max_height: u3
         thumb.write_to(&mut buf, fmt)
             .map_err(|e| pyo3::exceptions::PyIOError::new_err(format!("failed to encode: {}", e)))?;
         Ok(buf.into_inner())
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 #[pyfunction]
@@ -60,8 +63,8 @@ fn image_dimensions(py: Python<'_>, data: Vec<u8>) -> PyResult<(u32, u32)> {
 /// Create a ZIP archive from a list of (filename, data) pairs.
 #[pyfunction]
 #[pyo3(signature = (files))]
-fn zip_create(py: Python<'_>, files: Vec<(String, Vec<u8>)>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn zip_create(py: Python<'_>, files: Vec<(String, Vec<u8>)>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let buf = Cursor::new(Vec::new());
         let mut zip_writer = zip::ZipWriter::new(buf);
         let options = zip::write::SimpleFileOptions::default()
@@ -75,14 +78,15 @@ fn zip_create(py: Python<'_>, files: Vec<(String, Vec<u8>)>) -> PyResult<Vec<u8>
         let result = zip_writer.finish()
             .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))?;
         Ok(result.into_inner())
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
-/// Extract all files from a ZIP archive. Returns list of (filename, data).
+/// Extract all files from a ZIP archive. Returns list of (filename, bytes).
 #[pyfunction]
 #[pyo3(signature = (data))]
-fn zip_extract(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<(String, Vec<u8>)>> {
-    py.allow_threads(|| {
+fn zip_extract(py: Python<'_>, data: Vec<u8>) -> PyResult<PyObject> {
+    let files = py.allow_threads(|| -> Result<Vec<(String, Vec<u8>)>, pyo3::PyErr> {
         let reader = Cursor::new(data);
         let mut archive = zip::ZipArchive::new(reader)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
@@ -98,7 +102,13 @@ fn zip_extract(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<(String, Vec<u8>)>
             files.push((name, contents));
         }
         Ok(files)
-    })
+    })?;
+    let list = PyList::empty_bound(py);
+    for (name, contents) in files {
+        let bytes = PyBytes::new_bound(py, &contents);
+        list.append((name, bytes))?;
+    }
+    Ok(list.into())
 }
 
 /// List files in a ZIP archive without extracting.

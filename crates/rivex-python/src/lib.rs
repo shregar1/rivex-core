@@ -31,6 +31,7 @@ mod data_structures;
 mod feeds;
 mod file_io;
 mod metrics;
+mod path;
 mod ws_features;
 
 use pyo3::prelude::*;
@@ -3141,5 +3142,8 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     platform_metrics::register(m)?;
     // Feeds (Sitemap, SitemapIndex, RSS, Atom)
     feeds::register(m)?;
+    // Path composition (PathBuilder + join_paths; language-agnostic primitive
+    // for hierarchical controller path building across all SDKs)
+    path::register(m)?;
     Ok(())
 }

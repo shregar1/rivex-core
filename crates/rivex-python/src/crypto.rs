@@ -17,6 +17,7 @@
 
 use hmac::{Hmac, Mac};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use sha2::{Digest, Sha256, Sha512};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -76,15 +77,17 @@ fn sha512(py: Python<'_>, data: Vec<u8>) -> String {
 /// Compute SHA-256 hash. Returns raw 32 bytes.
 #[pyfunction]
 #[pyo3(signature = (data))]
-fn sha256_bytes(py: Python<'_>, data: Vec<u8>) -> Vec<u8> {
-    py.allow_threads(|| Sha256::digest(&data).to_vec())
+fn sha256_bytes(py: Python<'_>, data: Vec<u8>) -> PyObject {
+    let result = py.allow_threads(|| Sha256::digest(&data).to_vec());
+    PyBytes::new_bound(py, &result).into()
 }
 
 /// Compute SHA-512 hash. Returns raw 64 bytes.
 #[pyfunction]
 #[pyo3(signature = (data))]
-fn sha512_bytes(py: Python<'_>, data: Vec<u8>) -> Vec<u8> {
-    py.allow_threads(|| Sha512::digest(&data).to_vec())
+fn sha512_bytes(py: Python<'_>, data: Vec<u8>) -> PyObject {
+    let result = py.allow_threads(|| Sha512::digest(&data).to_vec());
+    PyBytes::new_bound(py, &result).into()
 }
 
 // ---------------------------------------------------------------------------
@@ -122,25 +125,27 @@ fn hmac_sha512(py: Python<'_>, key: Vec<u8>, message: Vec<u8>) -> PyResult<Strin
 /// Compute HMAC-SHA256 of message using key. Returns raw bytes.
 #[pyfunction]
 #[pyo3(signature = (key, message))]
-fn hmac_sha256_bytes(py: Python<'_>, key: Vec<u8>, message: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn hmac_sha256_bytes(py: Python<'_>, key: Vec<u8>, message: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let mut mac = <HmacSha256 as Mac>::new_from_slice(&key)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         mac.update(&message);
         Ok(mac.finalize().into_bytes().to_vec())
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Compute HMAC-SHA512 of message using key. Returns raw bytes.
 #[pyfunction]
 #[pyo3(signature = (key, message))]
-fn hmac_sha512_bytes(py: Python<'_>, key: Vec<u8>, message: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn hmac_sha512_bytes(py: Python<'_>, key: Vec<u8>, message: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let mut mac = <HmacSha512 as Mac>::new_from_slice(&key)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         mac.update(&message);
         Ok(mac.finalize().into_bytes().to_vec())
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Verify an HMAC-SHA256 signature (constant-time comparison).
@@ -192,8 +197,8 @@ use aes_gcm::{
 /// Key must be exactly 32 bytes.
 #[pyfunction]
 #[pyo3(signature = (key, plaintext))]
-fn aes_gcm_encrypt(py: Python<'_>, key: Vec<u8>, plaintext: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn aes_gcm_encrypt(py: Python<'_>, key: Vec<u8>, plaintext: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         if key.len() != 32 {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "AES-256-GCM key must be exactly 32 bytes",
@@ -216,7 +221,8 @@ fn aes_gcm_encrypt(py: Python<'_>, key: Vec<u8>, plaintext: Vec<u8>) -> PyResult
         result.extend_from_slice(&nonce_bytes);
         result.extend_from_slice(&ciphertext);
         Ok(result)
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Decrypt AES-256-GCM ciphertext.
@@ -225,8 +231,8 @@ fn aes_gcm_encrypt(py: Python<'_>, key: Vec<u8>, plaintext: Vec<u8>) -> PyResult
 /// Key must be exactly 32 bytes.
 #[pyfunction]
 #[pyo3(signature = (key, data))]
-fn aes_gcm_decrypt(py: Python<'_>, key: Vec<u8>, data: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn aes_gcm_decrypt(py: Python<'_>, key: Vec<u8>, data: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         if key.len() != 32 {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "AES-256-GCM key must be exactly 32 bytes",
@@ -245,7 +251,8 @@ fn aes_gcm_decrypt(py: Python<'_>, key: Vec<u8>, data: Vec<u8>) -> PyResult<Vec<
             .decrypt(nonce, &data[12..])
             .map_err(|_| pyo3::exceptions::PyValueError::new_err("decryption failed (invalid key or tampered data)"))?;
         Ok(plaintext)
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 // ---------------------------------------------------------------------------
@@ -269,12 +276,13 @@ fn pbkdf2_derive(
     salt: Vec<u8>,
     iterations: u32,
     key_length: usize,
-) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| {
         let mut output = vec![0u8; key_length];
         pbkdf2::pbkdf2_hmac::<Sha256>(&password, &salt, iterations, &mut output);
-        Ok(output)
-    })
+        Ok::<Vec<u8>, pyo3::PyErr>(output)
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Verify a password against a PBKDF2-derived key.
@@ -314,13 +322,14 @@ fn pbkdf2_verify(
 /// Returns raw bytes.
 #[pyfunction]
 #[pyo3(signature = (n))]
-fn random_bytes(py: Python<'_>, n: usize) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn random_bytes(py: Python<'_>, n: usize) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let mut buf = vec![0u8; n];
         getrandom::getrandom(&mut buf)
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(buf)
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Generate a URL-safe random token (base64url-encoded).
@@ -371,13 +380,16 @@ use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 ///
 /// Returns (private_key_bytes, public_key_bytes) — 32 bytes each.
 #[pyfunction]
-fn ed25519_keygen(py: Python<'_>) -> (Vec<u8>, Vec<u8>) {
-    py.allow_threads(|| {
+fn ed25519_keygen(py: Python<'_>) -> PyObject {
+    let (priv_bytes, pub_bytes) = py.allow_threads(|| {
         let mut rng = rand::thread_rng();
         let signing_key = SigningKey::generate(&mut rng);
         let verifying_key = signing_key.verifying_key();
         (signing_key.to_bytes().to_vec(), verifying_key.to_bytes().to_vec())
-    })
+    });
+    let priv_py = PyBytes::new_bound(py, &priv_bytes);
+    let pub_py = PyBytes::new_bound(py, &pub_bytes);
+    (priv_py, pub_py).to_object(py)
 }
 
 /// Sign a message with an Ed25519 private key.
@@ -385,8 +397,8 @@ fn ed25519_keygen(py: Python<'_>) -> (Vec<u8>, Vec<u8>) {
 /// Returns the 64-byte signature.
 #[pyfunction]
 #[pyo3(signature = (private_key, message))]
-fn ed25519_sign(py: Python<'_>, private_key: Vec<u8>, message: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn ed25519_sign(py: Python<'_>, private_key: Vec<u8>, message: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         if private_key.len() != 32 {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "Ed25519 private key must be exactly 32 bytes",
@@ -398,7 +410,8 @@ fn ed25519_sign(py: Python<'_>, private_key: Vec<u8>, message: Vec<u8>) -> PyRes
         let signing_key = SigningKey::from_bytes(&key_bytes);
         let signature = signing_key.sign(&message);
         Ok(signature.to_bytes().to_vec())
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Verify an Ed25519 signature.

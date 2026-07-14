@@ -2,8 +2,11 @@
 //!
 //! All operations release the GIL via `py.allow_threads` so that other
 //! Python threads can run concurrently during CPU-intensive compression.
+//! Outputs are returned as Python `bytes` objects (`PyBytes`), not lists
+//! of integers — the GIL is reacquired before wrapping.
 
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use std::io::{Read, Write};
 
 // ---------------------------------------------------------------------------
@@ -20,8 +23,8 @@ use std::io::{Read, Write};
 ///     bytes: Gzip-compressed data.
 #[pyfunction]
 #[pyo3(signature = (data, level=6))]
-fn gzip_compress_level(py: Python<'_>, data: Vec<u8>, level: u32) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn gzip_compress_level(py: Python<'_>, data: Vec<u8>, level: u32) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let mut encoder =
             flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(level));
         encoder
@@ -30,7 +33,8 @@ fn gzip_compress_level(py: Python<'_>, data: Vec<u8>, level: u32) -> PyResult<Ve
         encoder
             .finish()
             .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Decompress gzip data (raw flate2).
@@ -42,15 +46,16 @@ fn gzip_compress_level(py: Python<'_>, data: Vec<u8>, level: u32) -> PyResult<Ve
 ///     bytes: Decompressed data.
 #[pyfunction]
 #[pyo3(signature = (data))]
-fn gzip_decompress_raw(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn gzip_decompress_raw(py: Python<'_>, data: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let mut decoder = flate2::read::GzDecoder::new(&data[..]);
         let mut result = Vec::new();
         decoder
             .read_to_end(&mut result)
             .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))?;
         Ok(result)
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 // ---------------------------------------------------------------------------
@@ -67,8 +72,8 @@ fn gzip_decompress_raw(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<u8>> {
 ///     bytes: Brotli-compressed data.
 #[pyfunction]
 #[pyo3(signature = (data, quality=6))]
-fn brotli_compress(py: Python<'_>, data: Vec<u8>, quality: u32) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn brotli_compress(py: Python<'_>, data: Vec<u8>, quality: u32) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let mut output = Vec::new();
         {
             let mut writer = brotli::CompressorWriter::new(&mut output, 4096, quality, 22);
@@ -77,7 +82,8 @@ fn brotli_compress(py: Python<'_>, data: Vec<u8>, quality: u32) -> PyResult<Vec<
                 .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))?;
         }
         Ok(output)
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Decompress Brotli data.
@@ -89,15 +95,16 @@ fn brotli_compress(py: Python<'_>, data: Vec<u8>, quality: u32) -> PyResult<Vec<
 ///     bytes: Decompressed data.
 #[pyfunction]
 #[pyo3(signature = (data))]
-fn brotli_decompress(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn brotli_decompress(py: Python<'_>, data: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| -> Result<Vec<u8>, pyo3::PyErr> {
         let mut reader = brotli::Decompressor::new(&data[..], 4096);
         let mut result = Vec::new();
         reader
             .read_to_end(&mut result)
             .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))?;
         Ok(result)
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 // ---------------------------------------------------------------------------
@@ -114,11 +121,12 @@ fn brotli_decompress(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<u8>> {
 ///     bytes: Zstd-compressed data.
 #[pyfunction]
 #[pyo3(signature = (data, level=3))]
-fn zstd_compress(py: Python<'_>, data: Vec<u8>, level: i32) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn zstd_compress(py: Python<'_>, data: Vec<u8>, level: i32) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| {
         zstd::encode_all(&data[..], level)
             .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 /// Decompress Zstandard data.
@@ -130,11 +138,12 @@ fn zstd_compress(py: Python<'_>, data: Vec<u8>, level: i32) -> PyResult<Vec<u8>>
 ///     bytes: Decompressed data.
 #[pyfunction]
 #[pyo3(signature = (data))]
-fn zstd_decompress(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn zstd_decompress(py: Python<'_>, data: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| {
         zstd::decode_all(&data[..])
             .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 // ---------------------------------------------------------------------------
@@ -150,8 +159,9 @@ fn zstd_decompress(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<u8>> {
 ///     bytes: LZ4-compressed data with size prepended for `lz4_decompress`.
 #[pyfunction]
 #[pyo3(signature = (data))]
-fn lz4_compress(py: Python<'_>, data: Vec<u8>) -> Vec<u8> {
-    py.allow_threads(|| lz4_flex::compress_prepend_size(&data))
+fn lz4_compress(py: Python<'_>, data: Vec<u8>) -> PyObject {
+    let result = py.allow_threads(|| lz4_flex::compress_prepend_size(&data));
+    PyBytes::new_bound(py, &result).into()
 }
 
 /// Decompress LZ4 data (expects size-prepended format from `lz4_compress`).
@@ -166,11 +176,12 @@ fn lz4_compress(py: Python<'_>, data: Vec<u8>) -> Vec<u8> {
 ///     ValueError: If the data is malformed or the prepended size is invalid.
 #[pyfunction]
 #[pyo3(signature = (data))]
-fn lz4_decompress(py: Python<'_>, data: Vec<u8>) -> PyResult<Vec<u8>> {
-    py.allow_threads(|| {
+fn lz4_decompress(py: Python<'_>, data: Vec<u8>) -> PyResult<PyObject> {
+    let result = py.allow_threads(|| {
         lz4_flex::decompress_size_prepended(&data)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
-    })
+    })?;
+    Ok(PyBytes::new_bound(py, &result).into())
 }
 
 // ---------------------------------------------------------------------------

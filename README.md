@@ -47,19 +47,24 @@ Why this matters:
 
 ## Architecture — what lives in the core
 
-The workspace is split into single-responsibility crates. The first six are
-pure Rust building blocks; the last three are the language-binding shells.
+The workspace is split into single-responsibility crates. The first nine are
+pure Rust building blocks; the last three are the language-binding shells;
+`rivex-asyncapi` ships its own spec generator and `rivex-smoke-test` is the
+end-to-end harness CI uses to exercise the live binaries.
 
 | Crate | Responsibility |
 | --- | --- |
 | `rivex-http` | Request/response primitives; header parsing; query-string and multipart parsing; cookies (`Cookie` / `Set-Cookie`); content negotiation (`Accept`); gzip/deflate compression; static-file serving + MIME detection; CORS helpers; HMAC-SHA256, MD5, base64/base64url, JWT (HS256), and session/CSRF token crypto. |
-| `rivex-routing` | Route-matching engine: a radix-tree router built on `matchit`, with method-based dispatch, type-constrained path parameters, and `405 Method Not Allowed` detection. |
+| `rivex-routing` | Route-matching engine: a radix-tree router built on `matchit`, with method-based dispatch, type-constrained path parameters, and `405 Method Not Allowed` detection. Also hosts the pre-baked const-route cache (`ConstRouter`) that short-circuits static endpoints before the trie is consulted. |
 | `rivex-middleware` | The middleware `Pipeline` plus built-ins: CORS, compression, request logging, rate limiting, and HTTPS redirect. |
 | `rivex-openapi` | OpenAPI 3.1 schema and document generation via a builder API. |
+| `rivex-asyncapi` | AsyncAPI 2.6.0 spec and HTML doc generation for event-driven surfaces (WebSocket, SSE, MQTT, gRPC-Web, WebRTC). |
 | `rivex-ws` | WebSocket upgrade handshake (`Sec-WebSocket-Accept`), frame encode/decode, and message types (Text, Binary, Ping, Pong, Close). |
-| `rivex-server` | The async HTTP server built on **Tokio + Hyper** (HTTP/1.1 and HTTP/2) with graceful shutdown, a WebSocket route table, and a separate synchronous server used by SDK test clients. |
-| `rivex-python` | **PyO3** bindings — compiles to the `rivex_core` Python extension module. |
-| `rivex-ffi` | **C-ABI** shared/static library (`cdylib` + `staticlib`) for Go (CGo) and Ruby (FFI) consumers. |
+| `rivex-server` | The async HTTP server built on **Tokio + Hyper** (HTTP/1.1 and HTTP/2), a std::thread sync server, graceful shutdown, multi-process worker pool, and a WebSocket route table. |
+| `rivex-plugins` | Optional feature-gated drivers: HTTP/3 over QUIC, Linux io-uring, and a fiber-runtime engine. Built behind Cargo features so the default build stays minimal. |
+| `rivex-smoke-test` | End-to-end harness that starts the binary, fires real HTTP/WebSocket requests against it, and asserts the responses. Used by CI to verify the workspace builds and runs on every supported platform. |
+| `rivex-python` | **PyO3** bindings — compiles to the `rivex_core` Python extension module that's bundled inside the `rivex` wheel (no separate `rivex-core` package to install). |
+| `rivex-ffi` | **C-ABI** shared/static library (`cdylib` + `staticlib`) for Go (CGo) and Ruby (FFI) consumers. The generated header is `crates/rivex-ffi/include/rivex_ffi.h`. |
 | `rivex-napi` | **N-API** native addon (NAPI-RS) for the JavaScript/TypeScript SDK. |
 
 ### Beyond HTTP: the Rust-accelerated utility surface
@@ -90,6 +95,12 @@ Rust crates rather than pure-Python implementations:
 > today. The C-ABI (`rivex-ffi`) and N-API (`rivex-napi`) shells currently
 > bridge the HTTP server, routing, a focused subset of utilities, and the
 > **platform metrics** module (all protocol counters + adapter registry).
+>
+> The Python SDK also exposes an **AsyncAPI** surface
+> (`rivex.asyncapi.generate_asyncapi`) backed by `rivex-asyncapi` for
+> documenting event-driven endpoints (WebSocket / SSE / gRPC-Web / WebRTC),
+> matching the schema shape used by the OpenAPI surface in
+> `rivex-openapi`.
 
 ### How a request flows
 
@@ -114,7 +125,7 @@ All of them link against the same underlying Rust crates.
 
 | SDK | Binding mechanism | Crate | Published artifact |
 | --- | --- | --- | --- |
-| Python | PyO3 native extension (built with **maturin**) | `rivex-python` | PyPI wheel `rivex-core` (import name `rivex_core`) |
+| Python | PyO3 native extension (built with **maturin**) | `rivex-python` | PyPI wheel `rivex` (import name `rivex_core` — the extension module bundled inside the wheel) |
 | TypeScript / Node | N-API native addon (**NAPI-RS**) | `rivex-napi` | npm package `rivex-native` |
 | Go | CGo over the C ABI | `rivex-ffi` | `cdylib` / `staticlib` + `rivex_ffi.h` |
 | Ruby | FFI gem over the C ABI | `rivex-ffi` | `cdylib` + `rivex_ffi.h` |
@@ -179,9 +190,10 @@ maturin develop --release
 maturin build --release
 ```
 
-The resulting wheel is published to PyPI as **`rivex-core`** and imported in
-the Python SDK as `rivex_core`. A type stub (`rivex_core.pyi`) ships inside the
-wheel.
+The resulting wheel is published to PyPI as **`rivex`** (the compiled
+`rivex_core` extension module is bundled inside — there is no separate
+`rivex-core` package to install). A type stub (`rivex_core.pyi`) ships inside
+the wheel.
 
 ### The Node addon (NAPI-RS)
 

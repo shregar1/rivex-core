@@ -1,8 +1,13 @@
 /**
  * Rivex C SDK — usage example.
  *
+ * The header is generated at build time by cbindgen:
+ *   cbindgen --config cbindgen.toml --crate rivex-ffi \
+ *           --output crates/rivex-ffi/include/rivex_ffi.h
+ *
  * Build:
- *   gcc -o rivex_example example.c -L. -lrivex_ffi -lpthread -ldl -lm
+ *   gcc -o rivex_example example.c -L. -lrivex_ffi -lpthread -ldl -lm \
+ *       -I../crates/rivex-ffi/include
  *
  * Run:
  *   LD_LIBRARY_PATH=. ./rivex_example
@@ -11,7 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "rivex.h"
+#include "rivex_ffi.h"
 
 /* ── Route callback ────────────────────────────────────────────────── */
 static int handle_hello(RivexRequestData *req, void *user_data) {

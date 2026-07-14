@@ -4,7 +4,7 @@
 //! All CPU-bound operations release the GIL via `py.allow_threads`.
 
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBytes, PyDict};
 
 // =========================================================================
 // HTTP Header Parser
@@ -378,17 +378,25 @@ fn lookup_ext(mime: &str) -> Option<&'static str> {
 // =========================================================================
 
 /// Encode a WebSocket ping frame.
+///
+/// `data` is an optional payload; defaults to empty.
 #[pyfunction]
-#[pyo3(signature = (data))]
-fn ws_encode_ping(py: Python<'_>, data: Vec<u8>) -> Vec<u8> {
-    py.allow_threads(|| rivex_ws::encode_frame(&rivex_ws::Message::Ping(data)))
+#[pyo3(signature = (data=None))]
+fn ws_encode_ping(py: Python<'_>, data: Option<Vec<u8>>) -> PyObject {
+    let data = data.unwrap_or_default();
+    let result = py.allow_threads(|| rivex_ws::encode_frame(&rivex_ws::Message::Ping(data)));
+    PyBytes::new_bound(py, &result).into()
 }
 
 /// Encode a WebSocket pong frame.
+///
+/// `data` is an optional payload; defaults to empty.
 #[pyfunction]
-#[pyo3(signature = (data))]
-fn ws_encode_pong(py: Python<'_>, data: Vec<u8>) -> Vec<u8> {
-    py.allow_threads(|| rivex_ws::encode_frame(&rivex_ws::Message::Pong(data)))
+#[pyo3(signature = (data=None))]
+fn ws_encode_pong(py: Python<'_>, data: Option<Vec<u8>>) -> PyObject {
+    let data = data.unwrap_or_default();
+    let result = py.allow_threads(|| rivex_ws::encode_frame(&rivex_ws::Message::Pong(data)));
+    PyBytes::new_bound(py, &result).into()
 }
 
 // =========================================================================
