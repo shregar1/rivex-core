@@ -15,7 +15,7 @@
 //! use rivex_middleware::Middleware;
 //!
 //! let mut p = rivex_middleware::Pipeline::new();
-//! p.add(TrustedHostsMiddleware::new(&["example.com".into()]));
+//! p.add(TrustedHostsMiddleware::new(vec!["example.com".into()]));
 //! p.add(CorsMiddleware::new(/* allow_origins = */ vec!["*".into()],
 //!                          /* allow_methods = */ vec!["GET".into(), "POST".into()],
 //!                          /* max_age = */ 86400));

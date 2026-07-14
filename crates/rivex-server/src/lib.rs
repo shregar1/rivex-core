@@ -385,6 +385,21 @@ mod tests {
         assert_eq!(server.config.host, "127.0.0.1");
         assert_eq!(server.config.port, 8000);
     }
+
+    #[test]
+    fn test_add_route() {
+        let mut server = Server::new();
+        let result = server.add_route("GET", "/health", dummy_handler());
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_add_route_duplicate() {
+        let mut server = Server::new();
+        server.add_route("GET", "/health", dummy_handler()).unwrap();
+        let result = server.add_route("GET", "/health", dummy_handler());
+        assert!(result.is_err());
+    }
 }
 
 /// Build a `HashMap<(method, path), hyper::Response>` for every const route.
@@ -429,47 +444,4 @@ fn build_const_hyper_responses(
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
 
-    fn dummy_handler() -> HandlerFn {
-        Arc::new(|_req| {
-            Box::pin(async {
-                HandlerResponse::Full(rivex_http::RivexResponse::ok("ok"))
-            })
-        })
-    }
-
-    #[test]
-    fn test_server_new() {
-        let server = Server::new();
-        assert_eq!(server.config.host, "127.0.0.1");
-        assert_eq!(server.config.port, 8000);
-        assert_eq!(server.config.max_requests, 500);
-        assert_eq!(server.config.idle_timeout, 30);
-    }
-
-    #[test]
-    fn test_server_default() {
-        let server = Server::default();
-        assert_eq!(server.config.host, "127.0.0.1");
-        assert_eq!(server.config.port, 8000);
-    }
-
-    #[test]
-    fn test_add_route() {
-        let mut server = Server::new();
-        let result = server.add_route("GET", "/health", dummy_handler());
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_add_route_duplicate() {
-        let mut server = Server::new();
-        server.add_route("GET", "/health", dummy_handler()).unwrap();
-        let result = server.add_route("GET", "/health", dummy_handler());
-        assert!(result.is_err());
-    }
-}

@@ -162,13 +162,13 @@ mod tests {
     fn test_generate_asyncapi_with_routes() {
         let routes = vec![
             WsRoute {
-                path: "/chat",
+                path: "/chat".to_string(),
                 description: None,
-                summary: Some("Chat channel"),
+                summary: Some("Chat channel".to_string()),
             },
             WsRoute {
-                path: "/notifications",
-                description: Some("User notifications"),
+                path: "/notifications".to_string(),
+                description: Some("User notifications".to_string()),
                 summary: None,
             },
         ];
