@@ -13,10 +13,13 @@
 //! #[tokio::main]
 //! async fn main() {
 //!     let server = Server::new();
-//!     server.add_route("GET", "/", |req| {
-//!         rivex_sdk::http::response::json(200, r#"{"hello":"world"}"#)
+//!     server.add_route("GET", "/", |_req| {
+//!         rivex_sdk::http::RivexResponse::json(
+//!             rivex_sdk::http::StatusCode::OK,
+//!             &serde_json::json!({"hello": "world"}),
+//!         )
 //!     });
-//!     server.serve("0.0.0.0:8080").await.unwrap();
+//!     server.serve_sync("0.0.0.0:8080").unwrap();
 //! }
 //! ```
 
