@@ -327,12 +327,14 @@ pub(crate) struct ServerState {
     pub date_header: Arc<rivex_http::DateHeader>,
     pub security: Option<SecurityConfig>,
     /// Pre-built `hyper::Response` for each const route, keyed by
-    /// `(method_uppercase, path)`. Built once at `serve()` startup so
-    /// the per-request cost is a `HashMap` probe + `Response::clone()`
-    /// (Arc refcount bumps) instead of re-iterating headers, re-parsing
-    /// `HeaderName`/`HeaderValue`, and constructing a new `Response`
-    /// on every request.
-    pub const_hyper_responses: HashMap<(String, String), hyper::Response<crate::handler::ResponseBody>>,
+    /// `(Method, path)` via a nested `HashMap`. Built once at `serve()`
+    /// startup so the per-request cost is two `HashMap` probes
+    /// (`Method: Copy + Hash` for the outer key, `&str` borrow for the
+    /// inner path via `String: Borrow<str>`) + `Response::clone()` —
+    /// no `String` allocation per request. (Prior layout keyed on
+    /// `(String, String)` and allocated two Strings on the hot path.)
+    pub const_hyper_responses:
+        HashMap<rivex_http::Method, HashMap<String, hyper::Response<crate::handler::ResponseBody>>>,
 }
 
 #[cfg(test)]
@@ -410,36 +412,42 @@ mod tests {
 fn build_const_hyper_responses(
     const_router: &ConstRouter,
     date_header: &rivex_http::DateHeader,
-) -> HashMap<(String, String), hyper::Response<crate::handler::ResponseBody>> {
-    let mut out = HashMap::new();
+) -> HashMap<rivex_http::Method, HashMap<String, hyper::Response<crate::handler::ResponseBody>>>
+{
+    let mut out: HashMap<
+        rivex_http::Method,
+        HashMap<String, hyper::Response<crate::handler::ResponseBody>>,
+    > = HashMap::new();
     let date_bytes = date_header.as_bytes();
 
-    for method in const_router.methods() {
-        for path in const_router.paths(&method) {
-            if let Some(cached) = const_router.get(
-                &rivex_http::Method::from_str(&method).unwrap_or(rivex_http::Method::GET),
-                &path,
-            ) {
-                let mut resp = hyper::Response::new(crate::handler::ResponseBody::Const(
-                    crate::handler::ConstBody(cached.body.clone()),
-                ));
-                *resp.status_mut() = hyper::StatusCode::from_u16(cached.status.as_u16())
-                    .unwrap_or(hyper::StatusCode::OK);
-                let headers = resp.headers_mut();
-                for (name, value) in cached.headers.iter() {
-                    if let (Ok(n), Ok(v)) = (
-                        hyper::http::HeaderName::from_bytes(name.as_str().as_bytes()),
-                        hyper::http::HeaderValue::from_bytes(value.as_bytes()),
-                    ) {
-                        headers.append(n, v);
-                    }
+    for method_str in const_router.methods() {
+        let Ok(method) = rivex_http::Method::from_str(&method_str) else { continue };
+        let paths = const_router.paths(&method_str);
+        if paths.is_empty() { continue; }
+        let mut by_path: HashMap<String, hyper::Response<crate::handler::ResponseBody>> =
+            HashMap::with_capacity(paths.len());
+        for path in paths {
+            let Some(cached) = const_router.get(&method, &path) else { continue };
+            let mut resp = hyper::Response::new(crate::handler::ResponseBody::Const(
+                crate::handler::ConstBody(cached.body.clone()),
+            ));
+            *resp.status_mut() = hyper::StatusCode::from_u16(cached.status.as_u16())
+                .unwrap_or(hyper::StatusCode::OK);
+            let headers = resp.headers_mut();
+            for (name, value) in cached.headers.iter() {
+                if let (Ok(n), Ok(v)) = (
+                    hyper::http::HeaderName::from_bytes(name.as_str().as_bytes()),
+                    hyper::http::HeaderValue::from_bytes(value.as_bytes()),
+                ) {
+                    headers.append(n, v);
                 }
-                if let Ok(v) = hyper::http::HeaderValue::from_bytes(&date_bytes) {
-                    headers.insert(hyper::http::header::DATE, v);
-                }
-                out.insert((method.clone(), path.clone()), resp);
             }
+            if let Ok(v) = hyper::http::HeaderValue::from_bytes(&date_bytes) {
+                headers.insert(hyper::http::header::DATE, v);
+            }
+            by_path.insert(path, resp);
         }
+        out.insert(method, by_path);
     }
     out
 }

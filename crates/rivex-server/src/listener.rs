@@ -278,19 +278,18 @@ pub(crate) async fn serve(
                                 _ => None,
                             };
                             if let Some(m) = method_str {
-                                let m_str = m.as_str().to_string();
-                                let p_str = req.uri().path().to_string();
                                 // ── CONST-ROUTE ULTRA-FAST PATH ──
-                                // Pre-built hyper::Response lookup: O(1) HashMap
-                                // probe + Response::clone() (Arc refcount bumps).
-                                // Zero header parsing, zero StatusCode construction,
-                                // zero DATE formatting — all done once at startup.
-                                if let Some(prebuilt) =
-                                    state.const_hyper_responses.get(&(m_str, p_str))
-                                {
-                                    return Ok::<_, std::convert::Infallible>(
-                                        prebuilt.clone(),
-                                    );
+                                // Nested-HashMap lookup keyed by `Method` (Copy) and `&str`
+                                // (borrowed via `String: Borrow<str>`). Zero per-request
+                                // allocations; just two HashMap probes + Response::clone().
+                                // Pre-built hyper::Response with all headers, status, and
+                                // DATE already set at startup.
+                                if let Some(by_path) = state.const_hyper_responses.get(&m) {
+                                    if let Some(prebuilt) = by_path.get(req.uri().path()) {
+                                        return Ok::<_, std::convert::Infallible>(
+                                            prebuilt.clone(),
+                                        );
+                                    }
                                 }
                                 // Fall back to the const_router for paths we
                                 // didn't pre-build (shouldn't happen, but safe).
