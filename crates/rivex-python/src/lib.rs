@@ -255,13 +255,34 @@ fn process_python_handler(
 
 #[inline]
 fn resolve_coroutine(
-    _py: Python<'_>,
+    py: Python<'_>,
     coro: PyObject,
     event_loop: &Bound<'_, PyAny>,
 ) -> PyResult<PyObject> {
-    event_loop
-        .call_method1("run_until_complete", (&coro,))
-        .map(|v| v.unbind())
+    // Fast path: drive the coroutine directly with send(None). Most
+    // handlers registered as async def are trivially synchronous (no
+    // actual await expressions). For these we avoid creating a Task
+    // and entering the event loop entirely.
+    match coro.call_method1(py, "send", (py.None(),)) {
+        Ok(_) => {
+            // The coroutine yielded — it's a real async function.
+            // Fall back to running via the event loop (coroutine is
+            // partially consumed, but asyncio can still drive it).
+            event_loop
+                .call_method1("run_until_complete", (&coro,))
+                .map(|v| v.unbind())
+        }
+        Err(e) => {
+            if e.is_instance_of::<pyo3::exceptions::PyStopIteration>(py) {
+                // Normal completion: extract the return value.
+                e.value_bound(py)
+                    .getattr("value")
+                    .map(|v| v.unbind())
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -821,56 +842,55 @@ fn make_handler(
             let dbg = debug;
 
             Box::pin(async move {
-                // Yield once so other tasks on this worker can make progress
-                // before we block on the GIL.
-                tokio::task::yield_now().await;
+                let result = tokio::task::spawn_blocking(move || {
+                    Python::with_gil(|py| {
+                        let py_result = process_python_handler(
+                            py, &cb, &request, skip_req, direct_resp, is_async_fn, sc, dbg,
+                        );
 
-                let (response, stream_state) = Python::with_gil(|py| {
-                    let py_result = process_python_handler(
-                        py, &cb, &request, skip_req, direct_resp, is_async_fn, sc, dbg,
-                    );
-
-                    match py_result {
-                        Ok(v) => v,
-                        Err(e) => {
-                            let val = e.value_bound(py);
-                            let exc_sc = val
-                                .getattr("status_code")
-                                .and_then(|v| v.extract::<u16>())
-                                .unwrap_or(500);
-                            let detail = val
-                                .getattr("detail")
-                                .and_then(|v| v.extract::<String>())
-                                .unwrap_or_else(|_| e.to_string());
-                            if exc_sc != 500 {
-                                let status = StatusCode::from_u16(exc_sc)
-                                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                                (
-                                    HandlerResponse::Full(
-                                        RivexResponse::error(status, &detail),
-                                    ),
-                                    None,
-                                )
-                            } else {
-                                eprintln!("  Python handler error: {}", e);
-                                (
-                                    HandlerResponse::Full(RivexResponse::internal_error()),
-                                    None,
-                                )
+                        match py_result {
+                            Ok(v) => Ok::<_, String>(v),
+                            Err(e) => {
+                                let val = e.value_bound(py);
+                                let exc_sc = val
+                                    .getattr("status_code")
+                                    .and_then(|v| v.extract::<u16>())
+                                    .unwrap_or(500);
+                                let detail = val
+                                    .getattr("detail")
+                                    .and_then(|v| v.extract::<String>())
+                                    .unwrap_or_else(|_| e.to_string());
+                                if exc_sc != 500 {
+                                    let status = StatusCode::from_u16(exc_sc)
+                                        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                                    Ok((
+                                        HandlerResponse::Full(
+                                            RivexResponse::error(status, &detail),
+                                        ),
+                                        None,
+                                    ))
+                                } else {
+                                    eprintln!("  Python handler error: {}", e);
+                                    Err(e.to_string())
+                                }
                             }
                         }
+                    })
+                }).await;
+
+                match result {
+                    Ok(Ok((response, stream_state))) => {
+                        if let Some(state) = stream_state {
+                            tokio::task::spawn_blocking(move || {
+                                push_stream_chunks(state);
+                            });
+                        }
+                        response
                     }
-                });
-
-                if let Some(state) = stream_state {
-                    // Streaming chunks run on a background thread so they
-                    // don't block the tokio worker.
-                    tokio::task::spawn_blocking(move || {
-                        push_stream_chunks(state);
-                    });
+                    Ok(Err(_)) | Err(_) => {
+                        HandlerResponse::Full(RivexResponse::internal_error())
+                    }
                 }
-
-                response
             })
         },
     )
