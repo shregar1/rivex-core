@@ -821,55 +821,56 @@ fn make_handler(
             let dbg = debug;
 
             Box::pin(async move {
-                let result = tokio::task::spawn_blocking(move || {
-                    Python::with_gil(|py| {
-                        let py_result = process_python_handler(
-                            py, &cb, &request, skip_req, direct_resp, is_async_fn, sc, dbg,
-                        );
+                // Yield once so other tasks on this worker can make progress
+                // before we block on the GIL.
+                tokio::task::yield_now().await;
 
-                        match py_result {
-                            Ok(v) => Ok::<_, String>(v),
-                            Err(e) => {
-                                let val = e.value_bound(py);
-                                let exc_sc = val
-                                    .getattr("status_code")
-                                    .and_then(|v| v.extract::<u16>())
-                                    .unwrap_or(500);
-                                let detail = val
-                                    .getattr("detail")
-                                    .and_then(|v| v.extract::<String>())
-                                    .unwrap_or_else(|_| e.to_string());
-                                if exc_sc != 500 {
-                                    let status = StatusCode::from_u16(exc_sc)
-                                        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                                    Ok((
-                                        HandlerResponse::Full(
-                                            RivexResponse::error(status, &detail),
-                                        ),
-                                        None,
-                                    ))
-                                } else {
-                                    eprintln!("  Python handler error: {}", e);
-                                    Err(e.to_string())
-                                }
+                let (response, stream_state) = Python::with_gil(|py| {
+                    let py_result = process_python_handler(
+                        py, &cb, &request, skip_req, direct_resp, is_async_fn, sc, dbg,
+                    );
+
+                    match py_result {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let val = e.value_bound(py);
+                            let exc_sc = val
+                                .getattr("status_code")
+                                .and_then(|v| v.extract::<u16>())
+                                .unwrap_or(500);
+                            let detail = val
+                                .getattr("detail")
+                                .and_then(|v| v.extract::<String>())
+                                .unwrap_or_else(|_| e.to_string());
+                            if exc_sc != 500 {
+                                let status = StatusCode::from_u16(exc_sc)
+                                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                                (
+                                    HandlerResponse::Full(
+                                        RivexResponse::error(status, &detail),
+                                    ),
+                                    None,
+                                )
+                            } else {
+                                eprintln!("  Python handler error: {}", e);
+                                (
+                                    HandlerResponse::Full(RivexResponse::internal_error()),
+                                    None,
+                                )
                             }
                         }
-                    })
-                }).await;
+                    }
+                });
 
-                match result {
-                    Ok(Ok((response, stream_state))) => {
-                        if let Some(state) = stream_state {
-                            tokio::task::spawn_blocking(move || {
-                                push_stream_chunks(state);
-                            });
-                        }
-                        response
-                    }
-                    Ok(Err(_)) | Err(_) => {
-                        HandlerResponse::Full(RivexResponse::internal_error())
-                    }
+                if let Some(state) = stream_state {
+                    // Streaming chunks run on a background thread so they
+                    // don't block the tokio worker.
+                    tokio::task::spawn_blocking(move || {
+                        push_stream_chunks(state);
+                    });
                 }
+
+                response
             })
         },
     )
