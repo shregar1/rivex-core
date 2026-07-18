@@ -32,6 +32,10 @@ impl Params {
         self.inner
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
     pub fn insert(&mut self, key: String, value: String) {
         self.inner.insert(key, value);
     }

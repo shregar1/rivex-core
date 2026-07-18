@@ -331,14 +331,17 @@ pub(crate) async fn serve(
 
                             let ox_request = hyper_to_rivex_request(req, remote_addr).await;
 
-                            let method = ox_request.method.to_string();
                             let path = ox_request.path().to_string();
 
-                            let response = match state.router.resolve(&method, &path) {
+                            let response = match state.router.resolve(ox_request.method.as_str(), ox_request.path()) {
                                 Some(matched) => {
                                     let handler = matched.handler.clone();
                                     let params = matched.params.into_map();
-                                    let ox_request = ox_request.with_path_params(params);
+                                    let ox_request = if params.is_empty() {
+                                        ox_request
+                                    } else {
+                                        ox_request.with_path_params(params)
+                                    };
 
                                     if state.pipeline.is_empty() {
                                         handler(ox_request).await

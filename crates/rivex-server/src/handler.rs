@@ -157,12 +157,16 @@ pub(crate) async fn hyper_to_rivex_request(
     let uri = convert_uri(req.uri());
     let headers = convert_headers(req.headers());
 
-    let body = req
-        .into_body()
-        .collect()
-        .await
-        .map(|c| c.to_bytes())
-        .unwrap_or_default();
+    let body = if matches!(method, Method::GET | Method::HEAD | Method::DELETE | Method::OPTIONS) {
+        Bytes::new()
+    } else {
+        req
+            .into_body()
+            .collect()
+            .await
+            .map(|c| c.to_bytes())
+            .unwrap_or_default()
+    };
 
     RivexRequest::new(method, uri, headers, body).with_remote_addr(remote_addr)
 }

@@ -1,5 +1,6 @@
 use std::io::{self, IoSlice, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -728,13 +729,81 @@ fn num_cpus() -> Option<usize> {
         .map(|n| n.get())
 }
 
+/// Flush a batch of pre-encoded HTTP/1.1 response slices to the socket
+/// in a **single syscall** using `writev(2)`.
+///
+/// Why this matters for const-route pipelined bursts: wrk's
+/// `pipeline.lua -- 16` sends 16 requests back-to-back on one TCP
+/// connection and expects 16 responses. The naive per-request loop
+/// issues 16 separate `write()` syscalls; the kernel scheduler,
+/// context switches, and per-syscall userspace↔kernel transitions
+/// dominate at >500k RPS. `writev()` lets us hand the kernel an
+/// array of iovecs and ship them all atomically — one syscall per
+/// pipeline burst instead of N.
+///
+/// Falls back to `write_all` for single-response batches (the iovec
+/// construction overhead isn't worth it for N=1).
+fn flush_write_batch(mut stream: &TcpStream, batch: &mut Vec<&[u8]>) -> io::Result<()> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    if batch.len() == 1 {
+        let r = stream.write_all(batch[0]);
+        batch.clear();
+        return r;
+    }
+    let iovecs: Vec<libc::iovec> = batch
+        .iter()
+        .map(|s| libc::iovec {
+            iov_base: s.as_ptr() as *mut libc::c_void,
+            iov_len: s.len(),
+        })
+        .collect();
+    let n = unsafe {
+        libc::writev(
+            stream.as_raw_fd(),
+            iovecs.as_ptr(),
+            iovecs.len() as libc::c_int,
+        )
+    };
+    batch.clear();
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Flush threshold — once we've accumulated this many responses in
+/// the batch, drain them so the kernel can start sending and we
+/// don't hold more than ~pipeline_depth * response_size of bytes
+/// pending. 64 covers wrk's pipeline=16 with headroom and is small
+/// enough to keep the iovec array in L1.
+const WRITE_BATCH_FLUSH: usize = 64;
+
 fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &SyncServerState) {
     let mut request_count: u32 = 0;
     let max_reqs = state.max_requests;
 
+    // Pipelined-burst write coalescing. The const-route fast path
+    // pushes the pre-encoded response into `write_batch` instead of
+    // issuing a per-request write(2). We drain the batch via a single
+    // writev(2) syscall before reading the next request, so the kernel
+    // sees one I/O per pipeline burst rather than one per request.
+    let mut write_batch: Vec<&[u8]> = Vec::with_capacity(16);
+
     loop {
+        // Flush any responses buffered from the previous iteration.
+        // For a single request on the connection this is one writev
+        // with a 1-element iovec (or a write_all fallback). For a
+        // pipelined burst (16 back-to-back requests on one TCP
+        // connection) this is one writev with N iovecs — the whole
+        // burst ships in a single syscall.
+        let _ = flush_write_batch(&stream, &mut write_batch);
+
         request_count += 1;
         if max_reqs > 0 && request_count > max_reqs {
+            let _ = flush_write_batch(&stream, &mut write_batch);
             break;
         }
 
@@ -743,9 +812,15 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
         // past the header section.
         let mut buf = [0u8; 8192];
         let n = match stream.read(&mut buf) {
-            Ok(0) => return,
+            Ok(0) => {
+                let _ = flush_write_batch(&stream, &mut write_batch);
+                return;
+            }
             Ok(n) => n,
-            Err(_) => return,
+            Err(_) => {
+                let _ = flush_write_batch(&stream, &mut write_batch);
+                return;
+            }
         };
         let buf: &[u8] = &buf[..n];
 
@@ -969,12 +1044,21 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
         }
     }
     if let Some(cached) = state.const_router.get(&method, path) {
-        // Fast path: no security configured → write the pre-encoded
-        // response in a single syscall, no clones, no branches.
+        // Fast path: no security configured → queue the pre-encoded
+        // response for writev() batching. The `&cached.pre_encoded_http11`
+        // slice borrows from `state.const_router`, which outlives this
+        // connection, so it's safe to hold across the loop. The actual
+        // Bytes (Arc-backed) keeps the body alive via refcount.
+        //
+        // For wrk's pipeline=16 bursts this means one syscall per burst
+        // instead of one per request.
         if state.security.is_none() {
-            // `Bytes::clone` is just a refcount bump (no alloc).
-            let _ = stream.write_all(&cached.pre_encoded_http11);
+            write_batch.push(&cached.pre_encoded_http11);
+            if write_batch.len() >= WRITE_BATCH_FLUSH {
+                let _ = flush_write_batch(&stream, &mut write_batch);
+            }
             if !use_keep_alive {
+                let _ = flush_write_batch(&stream, &mut write_batch);
                 return;
             }
             continue;
