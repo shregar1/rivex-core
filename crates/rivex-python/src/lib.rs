@@ -62,186 +62,34 @@ static STREAM_PAIRS: std::sync::LazyLock<Mutex<HashMap<u64, StreamPair>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 // ---------------------------------------------------------------------------
-// Python worker pool
+// Thread-local asyncio event loop
 // ---------------------------------------------------------------------------
 
-struct WorkItem {
-    callback: Arc<PyObject>,
-    is_async: bool,
-    skip_request: bool,
-    direct_response: bool,
-    status_code: u16,
-    debug: bool,
-    request: RivexRequest,
-    tx: tokio::sync::oneshot::Sender<Result<HandlerResponse, String>>,
+fn with_event_loop<F, R>(py: Python<'_>, f: F) -> R
+where
+    F: FnOnce(Bound<'_, PyAny>) -> R,
+{
+    let asyncio = py.import_bound("asyncio").expect("asyncio");
+    let new_loop = asyncio
+        .call_method0("new_event_loop")
+        .expect("new_event_loop");
+    asyncio
+        .call_method1("set_event_loop", (&new_loop,))
+        .expect("set_event_loop");
+    f(new_loop)
 }
 
-const DEFAULT_NUM_WORKERS: usize = 8;
-
-fn num_workers() -> usize {
+fn num_blocking_threads() -> usize {
     std::env::var("RIVEX_WORKERS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| {
-            // Auto-detect: use available CPUs clamped to [2, 32]
             let cpus = std::thread::available_parallelism()
                 .map(|n| n.get())
-                .unwrap_or(DEFAULT_NUM_WORKERS);
+                .unwrap_or(8);
             cpus.clamp(2, 32)
         })
 }
-
-static WORK_TX: std::sync::LazyLock<crossbeam_channel::Sender<WorkItem>> =
-    std::sync::LazyLock::new(|| {
-        let (tx, rx) = crossbeam_channel::unbounded::<WorkItem>();
-        let workers = num_workers();
-        eprintln!("  Rivex: spawning {} Python worker threads", workers);
-
-        for i in 0..workers {
-            let rx = rx.clone();
-            std::thread::Builder::new()
-                .name(format!("rivex-py-worker-{}", i))
-                .spawn(move || {
-                    let event_loop = Python::with_gil(|py| {
-                        let asyncio = py
-                            .import_bound("asyncio")
-                            .expect("failed to import asyncio");
-                        let el = asyncio
-                            .call_method0("new_event_loop")
-                            .expect("failed to create event loop");
-                        asyncio
-                            .call_method1("set_event_loop", (&el,))
-                            .expect("failed to set event loop");
-                        el.unbind()
-                    });
-
-                    for work in rx {
-                        let result = Python::with_gil(|py| {
-                            let py_result: PyResult<(HandlerResponse, Option<StreamState>)> =
-                                (|| {
-                                    let raw = if work.skip_request && work.direct_response {
-                                        work.callback.call0(py)?
-                                    } else if work.skip_request {
-                                        work.callback.call1(py, (py.None(),))?
-                                    } else {
-                                        let py_request = request_to_py_dict(py, &work.request)?;
-                                        work.callback.call1(py, (py_request,))?
-                                    };
-
-                                    let resolved = if work.is_async {
-                                        resolve_coroutine(py, raw, &event_loop)?
-                                    } else {
-                                        raw
-                                    };
-
-                                    if work.direct_response {
-                                        let resp = py_direct_result_to_response(
-                                            py,
-                                            resolved,
-                                            work.status_code,
-                                            work.debug,
-                                        )?;
-                                        return Ok((HandlerResponse::Full(resp), None));
-                                    }
-
-                                    // Check for streaming response
-                                    if let Ok(dict) = resolved.downcast_bound::<PyDict>(py) {
-                                        if let Ok(Some(stream_id_val)) = dict.get_item("_stream_id")
-                                        {
-                                            let stream_id = stream_id_val.extract::<u64>()?;
-                                            let mut pairs = STREAM_PAIRS.lock().unwrap();
-                                            if let Some(pair) = pairs.remove(&stream_id) {
-                                                let status_code = dict
-                                                    .get_item("status")?
-                                                    .map(|v| v.extract::<u16>())
-                                                    .transpose()?
-                                                    .unwrap_or(200);
-                                                let status = StatusCode::from_u16(status_code)
-                                                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                                                let headers =
-                                                    extract_headers_from_pydict(py, dict)?;
-
-                                                let stream_iter = dict
-                                                    .get_item("_stream_iter")?
-                                                    .map(|v| v.unbind());
-                                                let is_async_stream = dict
-                                                    .get_item("_stream_async")?
-                                                    .and_then(|v| v.extract::<bool>().ok())
-                                                    .unwrap_or(true);
-
-                                                let response = HandlerResponse::Stream {
-                                                    status,
-                                                    headers,
-                                                    body_rx: pair.rx,
-                                                };
-                                                let stream_state =
-                                                    stream_iter.map(|iter| StreamState {
-                                                        iter,
-                                                        tx: pair.tx,
-                                                        is_async: is_async_stream,
-                                                    });
-                                                return Ok((response, stream_state));
-                                            }
-                                        }
-                                    }
-
-                                    let resp = py_result_to_response(py, resolved)?;
-                                    Ok((HandlerResponse::Full(resp), None))
-                                })();
-
-                            // On Python exception, try to extract HTTPException
-                            // status/detail for proper error responses (especially
-                            // for direct_response handlers that bypass Python-side
-                            // error normalization).
-                            match py_result {
-                                Ok(v) => Ok(v),
-                                Err(e) => {
-                                    let val = e.value_bound(py);
-                                    let sc = val
-                                        .getattr("status_code")
-                                        .and_then(|v| v.extract::<u16>())
-                                        .unwrap_or(500);
-                                    let detail = val
-                                        .getattr("detail")
-                                        .and_then(|v| v.extract::<String>())
-                                        .unwrap_or_else(|_| e.to_string());
-                                    if sc != 500 {
-                                        // Recognised HTTPException — return structured error
-                                        let status = StatusCode::from_u16(sc)
-                                            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                                        Ok((
-                                            HandlerResponse::Full(
-                                                RivexResponse::error(status, &detail),
-                                            ),
-                                            None,
-                                        ))
-                                    } else {
-                                        eprintln!("  Python handler error: {}", e);
-                                        Err(e.to_string())
-                                    }
-                                }
-                            }
-                        });
-
-                        match result {
-                            Ok((response, stream_state)) => {
-                                let _ = work.tx.send(Ok(response));
-
-                                if let Some(state) = stream_state {
-                                    push_stream_chunks(&event_loop, state);
-                                }
-                            }
-                            Err(msg) => {
-                                let _ = work.tx.send(Err(msg));
-                            }
-                        }
-                    }
-                })
-                .unwrap_or_else(|e| panic!("failed to spawn python worker thread {}: {}", i, e));
-        }
-
-        tx
-    });
 
 struct StreamState {
     iter: PyObject,
@@ -249,80 +97,146 @@ struct StreamState {
     is_async: bool,
 }
 
-fn push_stream_chunks(event_loop: &PyObject, state: StreamState) {
+fn push_stream_chunks(state: StreamState) {
     Python::with_gil(|py| {
-        if state.is_async {
-            let aiter = match state.iter.call_method0(py, "__aiter__") {
-                Ok(ai) => ai,
-                Err(_) => return,
-            };
-
-            loop {
-                let anext = match aiter.call_method0(py, "__anext__") {
-                    Ok(coro) => coro,
-                    Err(_) => break,
+        with_event_loop(py, |event_loop| {
+            if state.is_async {
+                let aiter = match state.iter.call_method0(py, "__aiter__") {
+                    Ok(ai) => ai,
+                    Err(_) => return,
                 };
 
-                match event_loop
-                    .bind(py)
-                    .call_method1("run_until_complete", (&anext,))
-                {
-                    Ok(chunk) => {
-                        let data = if let Ok(b) = chunk.extract::<Vec<u8>>() {
-                            b
-                        } else if let Ok(s) = chunk.extract::<String>() {
-                            s.into_bytes()
-                        } else {
-                            continue;
-                        };
-                        if state.tx.blocking_send(Bytes::from(data)).is_err() {
+                loop {
+                    let anext = match aiter.call_method0(py, "__anext__") {
+                        Ok(coro) => coro,
+                        Err(_) => break,
+                    };
+
+                    match event_loop.call_method1("run_until_complete", (&anext,)) {
+                        Ok(chunk) => {
+                            let data = if let Ok(b) = chunk.extract::<Vec<u8>>() {
+                                b
+                            } else if let Ok(s) = chunk.extract::<String>() {
+                                s.into_bytes()
+                            } else {
+                                continue;
+                            };
+                            if state.tx.blocking_send(Bytes::from(data)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            if e.is_instance_of::<pyo3::exceptions::PyStopAsyncIteration>(py) {
+                                break;
+                            }
                             break;
                         }
                     }
-                    Err(e) => {
-                        if e.is_instance_of::<pyo3::exceptions::PyStopAsyncIteration>(py) {
+                }
+            } else {
+                let iter_obj = state.iter.bind(py);
+                loop {
+                    match iter_obj.call_method0("__next__") {
+                        Ok(chunk) => {
+                            let data = if let Ok(b) = chunk.extract::<Vec<u8>>() {
+                                b
+                            } else if let Ok(s) = chunk.extract::<String>() {
+                                s.into_bytes()
+                            } else {
+                                continue;
+                            };
+                            if state.tx.blocking_send(Bytes::from(data)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            if e.is_instance_of::<pyo3::exceptions::PyStopIteration>(py) {
+                                break;
+                            }
                             break;
                         }
-                        break;
                     }
                 }
             }
-        } else {
-            let iter_obj = state.iter.bind(py);
-            loop {
-                match iter_obj.call_method0("__next__") {
-                    Ok(chunk) => {
-                        let data = if let Ok(b) = chunk.extract::<Vec<u8>>() {
-                            b
-                        } else if let Ok(s) = chunk.extract::<String>() {
-                            s.into_bytes()
-                        } else {
-                            continue;
-                        };
-                        if state.tx.blocking_send(Bytes::from(data)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        if e.is_instance_of::<pyo3::exceptions::PyStopIteration>(py) {
-                            break;
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-        // tx dropped here → stream ends
+        })
     });
 }
 
+fn process_python_handler(
+    py: Python<'_>,
+    cb: &PyObject,
+    request: &RivexRequest,
+    skip_request: bool,
+    direct_response: bool,
+    is_async: bool,
+    status_code: u16,
+    debug: bool,
+) -> PyResult<(HandlerResponse, Option<StreamState>)> {
+    let raw = if skip_request && direct_response {
+        cb.call0(py)?
+    } else if skip_request {
+        cb.call1(py, (py.None(),))?
+    } else {
+        let py_request = request_to_py_dict(py, request)?;
+        cb.call1(py, (py_request,))?
+    };
+
+    let resolved = if is_async {
+        with_event_loop(py, |event_loop| {
+            resolve_coroutine(py, raw, &event_loop)
+        })?
+    } else {
+        raw
+    };
+
+    if direct_response {
+        let resp = py_direct_result_to_response(py, resolved, status_code, debug)?;
+        return Ok((HandlerResponse::Full(resp), None));
+    }
+
+    if let Ok(dict) = resolved.downcast_bound::<PyDict>(py) {
+        if let Ok(Some(stream_id_val)) = dict.get_item("_stream_id") {
+            let stream_id = stream_id_val.extract::<u64>()?;
+            let mut pairs = STREAM_PAIRS.lock().unwrap();
+            if let Some(pair) = pairs.remove(&stream_id) {
+                let sc = dict
+                    .get_item("status")?
+                    .map(|v| v.extract::<u16>())
+                    .transpose()?
+                    .unwrap_or(200);
+                let status = StatusCode::from_u16(sc)
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let headers = extract_headers_from_pydict(py, dict)?;
+                let stream_iter = dict
+                    .get_item("_stream_iter")?
+                    .map(|v| v.unbind());
+                let is_async_stream = dict
+                    .get_item("_stream_async")?
+                    .and_then(|v| v.extract::<bool>().ok())
+                    .unwrap_or(true);
+
+                let response = HandlerResponse::Stream {
+                    status, headers, body_rx: pair.rx,
+                };
+                let stream_state = stream_iter.map(|iter| StreamState {
+                    iter, tx: pair.tx, is_async: is_async_stream,
+                });
+                return Ok((response, stream_state));
+            }
+        }
+    }
+
+    let resp = py_result_to_response(py, resolved)?;
+    Ok((HandlerResponse::Full(resp), None))
+}
+
 #[inline]
-fn resolve_coroutine(py: Python<'_>, coro: PyObject, event_loop: &PyObject) -> PyResult<PyObject> {
-    // Always drive the coroutine on the worker's event loop. Calling
-    // ``send(None)`` first executes synchronously until the first ``await``,
-    // which breaks ``async with`` / Depends generators that need a running loop.
+fn resolve_coroutine(
+    _py: Python<'_>,
+    coro: PyObject,
+    event_loop: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
     event_loop
-        .bind(py)
         .call_method1("run_until_complete", (&coro,))
         .map(|v| v.unbind())
 }
@@ -591,8 +505,10 @@ impl RivexServer {
         let host = host.to_string();
 
         py.allow_threads(move || {
+            let blocking_threads = num_blocking_threads();
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
+                .max_blocking_threads(blocking_threads)
                 .build()
                 .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
 
@@ -875,31 +791,59 @@ fn make_handler(
     Arc::new(
         move |request: RivexRequest| -> BoxFuture<'static, HandlerResponse> {
             let cb = Arc::clone(&callback);
+            let skip_req = skip_request;
+            let is_async_fn = is_async;
+            let direct_resp = direct_response;
+            let sc = status_code;
+            let dbg = debug;
+
             Box::pin(async move {
-                let (tx, rx) = tokio::sync::oneshot::channel();
+                let result = tokio::task::spawn_blocking(move || {
+                    Python::with_gil(|py| {
+                        let py_result = process_python_handler(
+                            py, &cb, &request, skip_req, direct_resp, is_async_fn, sc, dbg,
+                        );
 
-                if WORK_TX
-                    .send(WorkItem {
-                        callback: cb,
-                        is_async,
-                        skip_request,
-                        direct_response,
-                        status_code,
-                        debug,
-                        request,
-                        tx,
+                        match py_result {
+                            Ok(v) => Ok::<_, String>(v),
+                            Err(e) => {
+                                let val = e.value_bound(py);
+                                let exc_sc = val
+                                    .getattr("status_code")
+                                    .and_then(|v| v.extract::<u16>())
+                                    .unwrap_or(500);
+                                let detail = val
+                                    .getattr("detail")
+                                    .and_then(|v| v.extract::<String>())
+                                    .unwrap_or_else(|_| e.to_string());
+                                if exc_sc != 500 {
+                                    let status = StatusCode::from_u16(exc_sc)
+                                        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                                    Ok((
+                                        HandlerResponse::Full(
+                                            RivexResponse::error(status, &detail),
+                                        ),
+                                        None,
+                                    ))
+                                } else {
+                                    eprintln!("  Python handler error: {}", e);
+                                    Err(e.to_string())
+                                }
+                            }
+                        }
                     })
-                    .is_err()
-                {
-                    eprintln!("  Python worker thread died");
-                    return HandlerResponse::Full(RivexResponse::internal_error());
-                }
+                }).await;
 
-                match rx.await {
-                    Ok(Ok(response)) => response,
-                    Ok(Err(_)) => HandlerResponse::Full(RivexResponse::internal_error()),
-                    Err(_) => {
-                        eprintln!("  Worker response channel dropped");
+                match result {
+                    Ok(Ok((response, stream_state))) => {
+                        if let Some(state) = stream_state {
+                            tokio::task::spawn_blocking(move || {
+                                push_stream_chunks(state);
+                            });
+                        }
+                        response
+                    }
+                    Ok(Err(_)) | Err(_) => {
                         HandlerResponse::Full(RivexResponse::internal_error())
                     }
                 }
@@ -2496,29 +2440,45 @@ fn make_sync_handler(
 ) -> SyncHandlerFn {
     Arc::new(move |request: RivexRequest| -> HandlerResponse {
         let cb = Arc::clone(&callback);
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let skip_req = skip_request;
+        let is_async_fn = is_async;
+        let direct_resp = direct_response;
+        let sc = status_code;
+        let dbg = debug;
 
-        if WORK_TX
-            .send(WorkItem {
-                callback: cb,
-                is_async,
-                skip_request,
-                direct_response,
-                status_code,
-                debug,
-                request,
-                tx,
-            })
-            .is_err()
-        {
-            return HandlerResponse::Full(RivexResponse::internal_error());
-        }
+        Python::with_gil(|py| {
+            let py_result = process_python_handler(
+                py, &cb, &request, skip_req, direct_resp, is_async_fn, sc, dbg,
+            );
 
-        match rx.blocking_recv() {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) => HandlerResponse::Full(RivexResponse::internal_error()),
-            Err(_) => HandlerResponse::Full(RivexResponse::internal_error()),
-        }
+            match py_result {
+                Ok((response, stream_state)) => {
+                    if let Some(state) = stream_state {
+                        push_stream_chunks(state);
+                    }
+                    response
+                }
+                Err(e) => {
+                    let val = e.value_bound(py);
+                    let exc_sc = val
+                        .getattr("status_code")
+                        .and_then(|v| v.extract::<u16>())
+                        .unwrap_or(500);
+                    let detail = val
+                        .getattr("detail")
+                        .and_then(|v| v.extract::<String>())
+                        .unwrap_or_else(|_| e.to_string());
+                    if exc_sc != 500 {
+                        let status = StatusCode::from_u16(exc_sc)
+                            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                        HandlerResponse::Full(RivexResponse::error(status, &detail))
+                    } else {
+                        eprintln!("  Python handler error: {}", e);
+                        HandlerResponse::Full(RivexResponse::internal_error())
+                    }
+                }
+            }
+        })
     })
 }
 
