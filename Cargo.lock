@@ -3011,7 +3011,6 @@ dependencies = [
  "cookie",
  "crc32fast",
  "croner",
- "crossbeam-channel",
  "csv",
  "dashmap",
  "ed25519-dalek",

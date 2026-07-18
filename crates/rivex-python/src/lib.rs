@@ -69,14 +69,37 @@ fn with_event_loop<F, R>(py: Python<'_>, f: F) -> R
 where
     F: FnOnce(Bound<'_, PyAny>) -> R,
 {
-    let asyncio = py.import_bound("asyncio").expect("asyncio");
-    let new_loop = asyncio
-        .call_method0("new_event_loop")
-        .expect("new_event_loop");
-    asyncio
-        .call_method1("set_event_loop", (&new_loop,))
-        .expect("set_event_loop");
-    f(new_loop)
+    thread_local! {
+        static EVENT_LOOP: std::cell::UnsafeCell<Option<PyObject>> = const { std::cell::UnsafeCell::new(None) };
+    }
+
+    // SAFETY: with_event_loop is single-threaded per call (GIL held + not reentrant).
+    // Each call takes the handle out, uses it, and puts it back before returning.
+    let handle = EVENT_LOOP.with(|cell| unsafe {
+        let ptr = cell.get();
+        if (*ptr).is_none() {
+            let asyncio = py.import_bound("asyncio").expect("asyncio");
+            let new_loop = asyncio
+                .call_method0("new_event_loop")
+                .expect("new_event_loop");
+            asyncio
+                .call_method1("set_event_loop", (&new_loop,))
+                .expect("set_event_loop");
+            *ptr = Some(new_loop.unbind());
+        }
+        (*ptr).take().unwrap()
+    });
+
+    // bind() returns &Bound — clone it to get an owned Bound for the closure
+    let bound = handle.bind(py).clone();
+    let result = f(bound);
+
+    // Put the handle back for reuse
+    EVENT_LOOP.with(|cell| unsafe {
+        *cell.get() = Some(handle);
+    });
+
+    result
 }
 
 fn num_blocking_threads() -> usize {
