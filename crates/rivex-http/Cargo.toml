@@ -20,3 +20,11 @@ md-5 = { workspace = true }
 percent-encoding = { workspace = true }
 getrandom = { workspace = true }
 parking_lot = { workspace = true }
+libc = { workspace = true }
+
+[features]
+default = []
+# Opt-in runtime probe of io_uring_setup(2). Adds a single
+# syscall at startup; without this we infer io_uring availability
+# from the kernel version string in /proc/version.
+io-uring-probe = []

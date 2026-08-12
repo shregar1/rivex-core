@@ -36,6 +36,19 @@ pub struct Server {
     observability: Option<rivex_middleware::ObservabilityConfig>,
     /// Tier 4 JWT auth config (optional).
     jwt_auth: Option<rivex_middleware::JwtAuthConfig>,
+    /// Tier 5 native middleware — each is independent. `None`
+    /// means the middleware is not installed; the per-request
+    /// path is unchanged from the pre-Tier-5 default. Stores the
+    /// already-built middleware (not a config) so the ``run()``
+    /// path can move it into the pipeline without cloning a
+    /// ``Box<dyn Fn>`` predicate for ``AuthorizationMiddleware``.
+    security_headers: Option<rivex_middleware::SecurityHeadersMiddleware>,
+    request_context: Option<rivex_middleware::RequestContextMiddleware>,
+    request_timeout: Option<rivex_middleware::RequestTimeoutMiddleware>,
+    request_validation: Option<rivex_middleware::RequestValidationMiddleware>,
+    audit_logger: Option<rivex_middleware::AuditLoggerMiddleware>,
+    authorization: Option<rivex_middleware::AuthorizationMiddleware>,
+    idempotency: Option<rivex_middleware::IdempotencyMiddleware>,
 }
 
 pub struct ServerConfig {
@@ -71,6 +84,13 @@ impl Server {
             security: None,
             observability: None,
             jwt_auth: None,
+            security_headers: None,
+            request_context: None,
+            request_timeout: None,
+            request_validation: None,
+            audit_logger: None,
+            authorization: None,
+            idempotency: None,
         }
     }
 
@@ -84,6 +104,13 @@ impl Server {
             security: None,
             observability: None,
             jwt_auth: None,
+            security_headers: None,
+            request_context: None,
+            request_timeout: None,
+            request_validation: None,
+            audit_logger: None,
+            authorization: None,
+            idempotency: None,
         }
     }
 
@@ -132,6 +159,100 @@ impl Server {
         self
     }
 
+    // ── Tier 5 native middleware builders ──────────────────────────
+    //
+    // Each builder stores its config on the Server; ``run()``
+    // walks the configs in pipeline order and pushes the
+    // corresponding ``Arc<dyn Middleware>`` into the pipeline.
+    // Calling a builder a second time replaces the previous
+    // config; merging is the caller's responsibility. ``None``
+    // means the middleware is not installed (preserves the
+    // pre-Tier-5 default).
+
+    /// Install the security-headers middleware. Emits the
+    /// CSP/X-Frame-Options/X-Content-Type-Options/Referrer-Policy
+    /// etc. response headers configured in `config`.
+    pub fn with_security_headers(
+        mut self,
+        middleware: rivex_middleware::SecurityHeadersMiddleware,
+    ) -> Self {
+        self.security_headers = Some(middleware);
+        self
+    }
+
+    /// Install the request-context middleware (request id /
+    /// tenant id / started_at extension). Build with
+    /// ``RequestContextMiddleware::new()`` or
+    /// ``RequestContextMiddleware::with_headers(name, name)``.
+    pub fn with_request_context(
+        mut self,
+        middleware: rivex_middleware::RequestContextMiddleware,
+    ) -> Self {
+        self.request_context = Some(middleware);
+        self
+    }
+
+    /// Install the request-timeout middleware. The duration is
+    /// the wall-clock budget per request; overdue requests get
+    /// ``503 Service Unavailable`` (or the configured status).
+    pub fn with_request_timeout(
+        mut self,
+        middleware: rivex_middleware::RequestTimeoutMiddleware,
+    ) -> Self {
+        self.request_timeout = Some(middleware);
+        self
+    }
+
+    /// Install the request-validation middleware (content-type
+    /// allow-list on mutating methods, required headers,
+    /// body-size cap).
+    pub fn with_request_validation(
+        mut self,
+        middleware: rivex_middleware::RequestValidationMiddleware,
+    ) -> Self {
+        self.request_validation = Some(middleware);
+        self
+    }
+
+    /// Install the audit-logger middleware. Writes one JSON line
+    /// per request via ``tracing``.
+    pub fn with_audit_logger(
+        mut self,
+        middleware: rivex_middleware::AuditLoggerMiddleware,
+    ) -> Self {
+        self.audit_logger = Some(middleware);
+        self
+    }
+
+    /// Install the authorization middleware. Reads the
+    /// ``JwtClaims`` extension installed by JWT auth and rejects
+    /// requests whose claims do not satisfy the policy. Build
+    /// with ``AuthorizationMiddleware::with_config(cfg)`` (the
+    /// predicate variant inside ``AuthorizationConfig`` is moved
+    /// into the middleware, so it cannot be cloned).
+    pub fn with_authorization(
+        mut self,
+        middleware: rivex_middleware::AuthorizationMiddleware,
+    ) -> Self {
+        self.authorization = Some(middleware);
+        self
+    }
+
+    /// Install the idempotency middleware. Reads the
+    /// ``Idempotency-Key`` header on mutating requests, caches
+    /// the first response under the supplied TTL, replays it
+    /// for subsequent requests with the same key. Note the
+    /// Rust instance uses an in-memory cache (one process);
+    /// for distributed deployments swap the cache via the
+    /// Python side ``IdempotencyMiddleware``.
+    pub fn with_idempotency(
+        mut self,
+        middleware: rivex_middleware::IdempotencyMiddleware,
+    ) -> Self {
+        self.idempotency = Some(middleware);
+        self
+    }
+
     /// Read-only view of the current security config.
     pub fn security(&self) -> Option<&SecurityConfig> {
         self.security.as_ref()
@@ -176,7 +297,7 @@ impl Server {
         self.pipeline.add_arc(mw);
     }
 
-    pub async fn run(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn run(mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let addr = format!("{}:{}", self.config.host, self.config.port);
         let mut pipeline = self.pipeline;
         // Auto-wire Tier 1 security middlewares (TrustedHosts,
@@ -291,6 +412,46 @@ impl Server {
                     ..Default::default()
                 },
             ));
+        }
+
+        // Auto-wire Tier 5 native middleware. Order: cheapest
+        // reject checks first, then context injection, then
+        // body / type validation, then the audit tap (so it
+        // sees the final status after every other middleware
+        // has had a say), then authorization at the very end
+        // (it depends on JwtClaims the JWT step installed).
+        //
+        // The middleware objects on self are owned (not clones of
+        // Config) so each ``pipeline.add`` moves the value out of
+        // ``self``. We do this AFTER every other config-driven
+        // section so the take+move compiles cleanly without
+        // fighting the borrow checker.
+        if let Some(mw) = self.security_headers.take() {
+            pipeline.add_arc(Arc::new(mw));
+        }
+        if let Some(mw) = self.request_context.take() {
+            pipeline.add_arc(Arc::new(mw));
+        }
+        if let Some(mw) = self.request_validation.take() {
+            pipeline.add_arc(Arc::new(mw));
+        }
+        if let Some(mw) = self.request_timeout.take() {
+            pipeline.add_arc(Arc::new(mw));
+        }
+        if let Some(mw) = self.authorization.take() {
+            pipeline.add_arc(Arc::new(mw));
+        }
+        // Idempotency middleware (replays cached responses).
+        // Placed near the bottom so its short-circuit happens
+        // after auth — an unauthenticated idempotent request is
+        // still rejected.
+        if let Some(mw) = self.idempotency.take() {
+            pipeline.add_arc(Arc::new(mw));
+        }
+        // Audit logger LAST so the status / duration it records
+        // reflect everything above this point.
+        if let Some(mw) = self.audit_logger.take() {
+            pipeline.add_arc(Arc::new(mw));
         }
         let date_header = Arc::new(rivex_http::DateHeader::spawn());
 

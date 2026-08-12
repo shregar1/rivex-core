@@ -17,6 +17,7 @@ rivex-middleware = { workspace = true }
 rivex-server = { workspace = true }
 rivex-ws = { workspace = true }
 rivex-asyncapi = { workspace = true }
+rivex-openapi = { workspace = true }
 pyo3 = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
@@ -80,6 +81,7 @@ croner = "2"
 chrono-tz = "0.10"
 # Data structures
 md-5 = "0.10"
+indexmap = { workspace = true }
 # File/IO
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }

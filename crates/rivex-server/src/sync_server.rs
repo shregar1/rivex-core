@@ -458,20 +458,52 @@ pub fn serve_sync(
     state: Arc<SyncServerState>,
     num_threads: usize,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // ── B2: io_uring entry point (Linux only) ────────────
-    // If the user opts in via RIVEX_IO_URING=1 and we're on
-    // Linux, switch to the io_uring event loop. This is the
-    // highest-throughput path Rivex offers: a single thread
-    // drives 10K+ concurrent connections through the kernel's
-    // io_uring subsystem, avoiding the per-connection thread
-    // overhead. On macOS/Windows this is a no-op (the env var
-    // is ignored and the per-CPU thread model is used).
+    // ── Platform auto-detect ───────────────────────────────
+    // Rivex inspects the host OS / arch / kernel once at startup
+    // and assembles a `Tuning` struct of recommended defaults.
+    // Every default is overridable via env vars (RIVEX_WORKERS,
+    // RIVEX_BACKLOG, RIVEX_SO_SNDBUF, RIVEX_ENGINE, ...). The
+    // auto-detect decides:
+    //
+    //  1. **Engine selection**: io_uring on Linux ≥ 5.6 (when
+    //     the `rivex-io-uring` feature is compiled in), the
+    //     per-CPU thread model on macOS / BSD, the async
+    //     engine on Windows.
+    //  2. **Worker count**: `RIVEX_WORKERS` overrides; otherwise
+    //     ncpu (sync) or min(ncpu, 8) (async) or min(ncpu/4, 4)
+    //     (io_uring, since one event-loop thread can saturate
+    //     many cores).
+    //  3. **Listen backlog**: `RIVEX_BACKLOG` overrides; default
+    //     is ncpu × 1024 clamped to [1024, 65535].
+    //  4. **SO_SNDBUF / SO_RCVBUF**: `RIVEX_SO_SNDBUF` etc.
+    //     override; default is 4 MiB on Linux (kernel doubles),
+    //     256 KiB on macOS / BSDs (no doubling).
+    //
+    // Users who want the legacy behaviour can set
+    // `RIVEX_ENGINE=sync` or `RIVEX_IO_URING=0` to skip the
+    // io_uring auto-pick.
+    let plat = rivex_http::platform::Platform::detect();
+    let tuning = plat.tuning();
+
+    // ── B2: io_uring entry point (Linux only, auto-detect) ──
+    // Pre-platform-detect this required `RIVEX_IO_URING=1`. We
+    // now pick io_uring automatically when the feature is on,
+    // the kernel reports ≥ 5.6, and the user hasn't disabled
+    // it via `RIVEX_IO_URING=0` or `RIVEX_ENGINE=sync|async`.
     #[cfg(all(feature = "rivex-io-uring", target_os = "linux"))]
     {
-        if std::env::var("RIVEX_IO_URING").ok().as_deref() == Some("1") {
+        if tuning.engine == rivex_http::platform::Engine::IoUring {
+            eprintln!(
+                "  Rivex sync server (io_uring auto-detected, kernel {}.{}.{}) listening on {}",
+                plat.kernel_version
+                    .map(|(a, b, c)| format!("{a}.{b}.{c}"))
+                    .unwrap_or_else(|| "?".to_string()),
+                addr,
+            );
             return serve_sync_io_uring(addr, state);
         }
     }
+
     let sock_addr: std::net::SocketAddr = addr
         .parse()
         .map_err(|e| format!("invalid address {addr}: {e}"))?;
@@ -481,16 +513,27 @@ pub fn serve_sync(
         socket2::Domain::IPV4
     };
 
-    // Detect available CPU count for per-CPU pinning. We never spawn
-    // more workers than CPUs (no point — the kernel will just bounce
-    // them around). On systems where we can't read the count, we
-    // fall back to `num_threads` workers without pinning.
-    let num_cpus = num_cpus().unwrap_or(num_threads).max(1);
-    let effective_threads = num_threads.min(num_cpus);
+    // Auto-detect wins unless the user explicitly passed a
+    // non-zero `num_threads` AND set RIVEX_WORKERS to disable
+    // the platform suggestion. Without env overrides, an
+    // explicit `num_threads > 0` still wins (the Python SDK
+    // passes the user-supplied value through).
+    let platform_workers = tuning.workers;
+    let effective_threads = if std::env::var("RIVEX_WORKERS").is_ok() {
+        platform_workers
+    } else if num_threads > 0 {
+        num_threads
+    } else {
+        platform_workers
+    };
 
     eprintln!(
-        "  Rivex sync server listening on {} ({} workers, {} cpus)",
-        addr, effective_threads, num_cpus
+        "  Rivex sync server listening on {} ({} workers, {} cpus, {} backlog, {} sndbuf)",
+        addr,
+        effective_threads,
+        plat.cpu.cpu_count,
+        tuning.backlog,
+        tuning.so_sndbuf,
     );
 
     // ── B3: per-CPU worker pinning + SO_INCOMING_CPU ──────────
@@ -508,7 +551,7 @@ pub fn serve_sync(
     // serving 100K RPS this is the difference between ~10K RPS
     // and ~100K RPS for short-lived connections.
     //
-    // Fallback: if num_threads == 1 we keep the single-listener
+    // Fallback: if effective_threads == 1 we keep the single-listener
     // model (no point in the multi-listener overhead).
     if effective_threads <= 1 {
         return serve_sync_single(addr, sock_addr, domain, state);
@@ -517,6 +560,8 @@ pub fn serve_sync(
     // Multi-listener path. Each worker gets its own listener and
     // its own thread pinned to one CPU.
     let mut handles = Vec::with_capacity(effective_threads);
+    let backlog = tuning.backlog;
+    let num_cpus = plat.cpu.cpu_count.max(1);
     for worker_id in 0..effective_threads {
         let cpu_id = worker_id % num_cpus;
         let s2 = socket2::Socket::new(
@@ -527,8 +572,20 @@ pub fn serve_sync(
         s2.set_reuse_address(true)?;
         s2.set_reuse_port(true)?;
         s2.set_nonblocking(false)?;
+        // Backlog from platform auto-detect (env-overridable).
+        s2.listen(backlog as i32)?;
+
+        // SO_SNDBUF on the *listener* is mostly a no-op (the
+        // option is inherited only by accepted sockets if the
+        // implementation propagates it). The real per-connection
+        // tuning happens in `tune_accepted_stream`. We still set
+        // it on the listener as a default for any socket that
+        // doesn't get retuned.
+        apply_so_sndbuf_listener(&s2, tuning.so_sndbuf)?;
+
+        // Bind AFTER set_reuse_port so SO_REUSEPORT is set on
+        // every worker (Linux requires it before bind).
         s2.bind(&sock_addr.into())?;
-        s2.listen(8192)?;
 
         // SO_INCOMING_CPU (Linux 3.19+): hint to the kernel that
         // this listener should receive connections for the given
@@ -536,23 +593,26 @@ pub fn serve_sync(
         // softirq handling, which warms that CPU's caches before
         // the worker thread picks up the connection. On macOS the
         // setsockopt isn't supported, so we silently no-op.
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            let cpu = cpu_id as libc::c_uint;
-            unsafe {
-                libc::setsockopt(
-                    s2.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_INCOMING_CPU,
-                    &cpu as *const _ as *const libc::c_void,
-                    std::mem::size_of_val(&cpu) as libc::socklen_t,
-                );
+        if plat.features.so_incoming_cpu {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::fd::AsRawFd;
+                let cpu = cpu_id as libc::c_uint;
+                unsafe {
+                    libc::setsockopt(
+                        s2.as_raw_fd(),
+                        libc::SOL_SOCKET,
+                        libc::SO_INCOMING_CPU,
+                        &cpu as *const _ as *const libc::c_void,
+                        std::mem::size_of_val(&cpu) as libc::socklen_t,
+                    );
+                }
             }
         }
 
         let listener: std::net::TcpListener = s2.into();
         let state = Arc::clone(&state);
+        let sndbuf = tuning.so_sndbuf;
 
         // Spawn a thread pinned to `cpu_id`. The worker accepts
         // connections on its own listener (no shared accept queue,
@@ -562,7 +622,7 @@ pub fn serve_sync(
             .name(format!("rivex-sync-cpu{cpu_id}"))
             .spawn(move || {
                 pin_thread_to_cpu(cpu_id);
-                run_worker_loop(listener, state);
+                run_worker_loop_tuned(listener, state, sndbuf);
             })?;
         handles.push(handle);
     }
@@ -576,6 +636,29 @@ pub fn serve_sync(
     Ok(())
 }
 
+/// Apply `SO_SNDBUF` to a `socket2::Socket` if the platform
+/// supports it. Silently swallowed on failure — `SO_SNDBUF`
+/// is a hint, never a contract.
+fn apply_so_sndbuf_listener(s2: &socket2::Socket, sndbuf: u32) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let optval: libc::c_int = sndbuf as libc::c_int;
+    // SAFETY: libc::setsockopt with a valid fd and option value.
+    let r = unsafe {
+        libc::setsockopt(
+            s2.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &optval as *const _ as *const libc::c_void,
+            std::mem::size_of_val(&optval) as libc::socklen_t,
+        )
+    };
+    if r != 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 /// Single-listener fallback. Used when `num_threads == 1` (no
 /// point in per-CPU overhead for one worker). The pre-B3 path
 /// with a crossbeam channel.
@@ -586,13 +669,16 @@ fn serve_sync_single(
     state: Arc<SyncServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _ = addr;
+    let plat = rivex_http::platform::Platform::detect();
+    let tuning = plat.tuning();
     let s2 = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     s2.set_reuse_address(true)?;
     s2.set_reuse_port(true)?;
     s2.set_nonblocking(true)?;
     s2.bind(&sock_addr.into())?;
-    s2.listen(1024)?;
+    s2.listen(tuning.backlog as libc::c_int)?;
     s2.set_nonblocking(false)?;
+    apply_so_sndbuf_listener(&s2, tuning.so_sndbuf)?;
     let listener: std::net::TcpListener = s2.into();
 
     let (tx, rx) = cb::unbounded::<(TcpStream, SocketAddr)>();
@@ -606,6 +692,9 @@ fn serve_sync_single(
             .spawn(move || {
                 while let Ok((stream, remote_addr)) = rx.recv() {
                     tune_accepted_stream(&stream);
+                    if tuning.so_sndbuf > 0 {
+                        apply_so_sndbuf_stream(&stream, tuning.so_sndbuf);
+                    }
                     handle_connection(stream, remote_addr, &state);
                 }
             })?;
@@ -630,17 +719,54 @@ fn serve_sync_single(
 /// up in `serve_sync`), accepts connections directly on the pinned
 /// CPU, and processes them serially. No cross-thread synchronization
 /// on the accept path.
+#[allow(dead_code)] // kept for downstream callers; the platform-aware path uses `run_worker_loop_tuned`
 fn run_worker_loop(listener: std::net::TcpListener, state: Arc<SyncServerState>) {
+    run_worker_loop_tuned(listener, state, 0)
+}
+
+/// Per-worker accept loop with an auto-detected `SO_SNDBUF` hint.
+/// The hint is applied to each accepted connection so the
+/// listener-level default (which most kernels don't inherit) is
+/// overridden per-stream. Pass `0` to use the OS default.
+fn run_worker_loop_tuned(
+    listener: std::net::TcpListener,
+    state: Arc<SyncServerState>,
+    sndbuf: u32,
+) {
     loop {
         match listener.accept() {
             Ok((stream, addr)) => {
                 tune_accepted_stream(&stream);
+                if sndbuf > 0 {
+                    apply_so_sndbuf_stream(&stream, sndbuf);
+                }
                 handle_connection(stream, addr, &state);
             }
             Err(e) => {
                 eprintln!("  accept error: {}", e);
             }
         }
+    }
+}
+
+/// Apply `SO_SNDBUF` to a single accepted `TcpStream`. Silently
+/// swallowed on failure — `SO_SNDBUF` is a hint.
+fn apply_so_sndbuf_stream(stream: &TcpStream, sndbuf: u32) {
+    use std::os::fd::AsRawFd;
+    let optval: libc::c_int = sndbuf as libc::c_int;
+    // SAFETY: libc::setsockopt with a valid fd and option value.
+    let r = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &optval as *const _ as *const libc::c_void,
+            std::mem::size_of_val(&optval) as libc::socklen_t,
+        )
+    };
+    if r != 0 {
+        let e = std::io::Error::last_os_error();
+        eprintln!("  SO_SNDBUF({sndbuf}) failed: {e}");
     }
 }
 
@@ -708,6 +834,7 @@ fn pin_thread_to_cpu(cpu_id: usize) {
 
 /// Detect the number of available CPUs. Returns `None` on
 /// platforms we don't recognise.
+#[allow(dead_code)] // replaced by `rivex_http::platform::Platform::detect`
 fn num_cpus() -> Option<usize> {
     #[cfg(target_os = "linux")]
     {
@@ -781,6 +908,32 @@ fn flush_write_batch(mut stream: &TcpStream, batch: &mut Vec<&[u8]>) -> io::Resu
 /// enough to keep the iovec array in L1.
 const WRITE_BATCH_FLUSH: usize = 64;
 
+/// RAII helper: on Drop, advances `*pos` by `n`. Used to bump the
+/// `buf_pos` cursor past the just-parsed request on every exit path
+/// of the per-request handling code (return, continue, fall-through),
+/// so multiple pipelined requests can be drained from one read().
+///
+/// Uses a raw pointer to avoid borrow-checker aliasing issues with
+/// the rest of the loop body that legitimately needs to read
+/// `buf_pos` (e.g. for partial-body sizing). The pointer's target
+/// outlives this guard because we always re-fill `buf` (and thus
+/// reset `buf_pos`) inside the same loop iteration's outer top.
+struct AdvanceOnDrop {
+    pos: *mut usize,
+    n: usize,
+}
+
+impl Drop for AdvanceOnDrop {
+    fn drop(&mut self) {
+        // SAFETY: `self.pos` points to `buf_pos` in `handle_connection`'s
+        // stack frame, which outlives this guard because the guard
+        // is dropped before any outer-loop iteration that re-uses
+        // `buf_pos`. We never move or invalidate `buf_pos` while
+        // the guard is live.
+        unsafe { *self.pos += self.n };
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &SyncServerState) {
     let mut request_count: u32 = 0;
     let max_reqs = state.max_requests;
@@ -791,6 +944,17 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
     // writev(2) syscall before reading the next request, so the kernel
     // sees one I/O per pipeline burst rather than one per request.
     let mut write_batch: Vec<&[u8]> = Vec::with_capacity(16);
+
+    // 8 KB scratch buffer. A single GET/HEAD request fits in ~200
+    // bytes, so for wrk's pipeline=16 one read() returns the whole
+    // burst. We track [buf_pos .. buf_len) as the "still to parse"
+    // window and only call read() when that window empties. This
+    // turns wrk's pipeline-16 burst into a single read() + a single
+    // writev() per connection per burst — 2 syscalls for 16 requests,
+    // down from 32 (16 read + 16 write).
+    let mut buf = [0u8; 8192];
+    let mut buf_len: usize = 0;
+    let mut buf_pos: usize = 0;
 
     loop {
         // Flush any responses buffered from the previous iteration.
@@ -807,22 +971,28 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
             break;
         }
 
-        // Stack 8KB scratch buffer. HTTP request lines + headers fit
-        // comfortably in 4 KB; the const-route fast path never reads
-        // past the header section.
-        let mut buf = [0u8; 8192];
-        let n = match stream.read(&mut buf) {
-            Ok(0) => {
-                let _ = flush_write_batch(&stream, &mut write_batch);
-                return;
-            }
-            Ok(n) => n,
-            Err(_) => {
-                let _ = flush_write_batch(&stream, &mut write_batch);
-                return;
-            }
-        };
-        let buf: &[u8] = &buf[..n];
+        // Refill the buffer only when we've drained the previous
+        // read's payload. For wrk pipeline=16 we typically drain all
+        // 16 requests from one read, then come back here and either
+        // read another burst or get 0 (peer closed).
+        if buf_pos >= buf_len {
+            let n = match stream.read(&mut buf) {
+                Ok(0) => {
+                    let _ = flush_write_batch(&stream, &mut write_batch);
+                    return;
+                }
+                Ok(n) => n,
+                Err(_) => {
+                    let _ = flush_write_batch(&stream, &mut write_batch);
+                    return;
+                }
+            };
+            buf_pos = 0;
+            buf_len = n;
+        }
+
+        // View the remaining-to-parse window of the buffer.
+        let buf: &[u8] = &buf[buf_pos..buf_len];
 
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut req = httparse::Request::new(&mut headers);
@@ -833,6 +1003,15 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
                 return; // Can't parse → close connection
             }
         };
+
+    // RAII guard that advances `buf_pos` by `body_offset` on every
+    // exit path from this iteration (continue, return, fall-through).
+    // Saves us from sprinkling `buf_pos += body_offset;` at ~13
+    // different exit points in the 300-line per-request body below.
+    let _advance = AdvanceOnDrop {
+        pos: &mut buf_pos as *mut usize,
+        n: body_offset,
+    };
 
         let method_str = req.method.unwrap_or("GET");
         let raw_path = req.path.unwrap_or("/");
@@ -1000,7 +1179,7 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
             // a second linear scan + `str::parse` saves ~100 ns
             // per request on this hot path.
             let content_length = meta.content_length.unwrap_or(0);
-            let body_size = content_length.max(n.saturating_sub(body_offset));
+            let body_size = content_length.max(buf_len.saturating_sub(buf_pos + body_offset));
             if body_size > max {
                 write_error(
                     &mut stream,
@@ -1143,7 +1322,7 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
     let content_length: usize = meta.content_length.unwrap_or(0);
 
     let mut body_buf: Vec<u8> = Vec::with_capacity(content_length.max(0));
-    body_buf.extend_from_slice(&buf[body_offset..n]);
+    body_buf.extend_from_slice(&buf[body_offset..]);
     while body_buf.len() < content_length {
         let remaining = content_length - body_buf.len();
         let mut extra = vec![0u8; remaining.min(65536)];
@@ -2092,13 +2271,11 @@ mod tests {
 // ---------------------------------------------------------------------------
 // B2: io_uring entry point
 //
-// On Linux, when the `rivex-io-uring` feature is enabled and
-// RIVEX_IO_URING=1 is set, `serve_sync` dispatches here. The
-// io_uring plugin drives the accept / recv / send loop without
-// per-connection threads, so a single thread can serve 10K+
-// concurrent connections. The pre-existing thread-per-CPU loop
-// is used as a fallback on macOS / Windows or when the env
-// var is not set.
+// On Linux, when the `rivex-io-uring` feature is enabled AND
+// the platform auto-detect picks `Engine::IoUring`, `serve_sync`
+// dispatches here. The auto-detect happens in `serve_sync`; this
+// function assumes the caller already chose io_uring. Users can
+// force-disable via `RIVEX_IO_URING=0` or `RIVEX_ENGINE=sync`.
 // ---------------------------------------------------------------------------
 
 #[cfg(all(feature = "rivex-io-uring", target_os = "linux"))]
@@ -2107,6 +2284,8 @@ fn serve_sync_io_uring(
     state: Arc<SyncServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use std::net::TcpListener;
+    let plat = rivex_http::platform::Platform::detect();
+    let tuning = plat.tuning();
     let sock_addr: std::net::SocketAddr = addr
         .parse()
         .map_err(|e| format!("invalid address {addr}: {e}"))?;
@@ -2119,11 +2298,22 @@ fn serve_sync_io_uring(
     s2.set_reuse_address(true)?;
     s2.set_reuse_port(true)?;
     s2.set_nonblocking(false)?;
+    // Backlog + SO_SNDBUF from platform auto-detect.
     s2.bind(&sock_addr.into())?;
-    s2.listen(8192)?;
+    s2.listen(tuning.backlog as libc::c_int)?;
+    apply_so_sndbuf_listener(&s2, tuning.so_sndbuf)?;
     let listener: TcpListener = s2.into();
 
-    eprintln!("  Rivex sync server (io_uring) listening on {}", addr);
+    eprintln!(
+        "  Rivex sync server (io_uring auto-detected) listening on {} \
+         ({} backlog, {} sndbuf, kernel {}.{}.{})",
+        addr,
+        tuning.backlog,
+        tuning.so_sndbuf,
+        plat.kernel_version
+            .map(|(a, b, c)| format!("{a}.{b}.{c}"))
+            .unwrap_or_else(|| "?".to_string()),
+    );
 
     // Hand off to the io_uring plugin. The plugin drives the
     // event loop; the `state` is passed through a closure

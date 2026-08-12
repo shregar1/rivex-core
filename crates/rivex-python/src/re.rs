@@ -16,8 +16,8 @@ use pyo3::prelude::*;
 /// pattern on every call.
 #[pyclass]
 pub struct RustRegex {
-    inner: regex::Regex,
-    pattern: String,
+    pub(crate) inner: regex::Regex,
+    pub(crate) pattern: String,
 }
 
 #[pymethods]

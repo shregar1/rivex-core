@@ -1,0 +1,17 @@
+[package]
+name = "rivex-macros"
+description = "Proc-macro attribute routing (#[get], #[post], …) for Rivex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["web", "http", "macro", "routing", "framework"]
+categories = ["web-programming::http-server"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote        = "1"
+syn          = { version = "2", features = ["full", "extra-traits"] }

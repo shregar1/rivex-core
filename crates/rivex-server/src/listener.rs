@@ -19,6 +19,25 @@ pub(crate) async fn serve(
     addr: &str,
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // ── Platform auto-detect ───────────────────────────────
+    // Rivex inspects the host OS / arch / kernel once at startup
+    // and assembles a `Tuning` struct of recommended defaults for
+    // the listener. Every default is overridable via env vars
+    // (RIVEX_WORKERS, RIVEX_BACKLOG, RIVEX_SO_SNDBUF, RIVEX_ENGINE,
+    // ...). The auto-detect picks:
+    //
+    //  - **Backlog** — ncpu × 1024, clamped to [1024, 65535].
+    //    wrk opens 4096 connections × 8 workers worth of
+    //    accepted-but-not-yet-served sockets in a burst; the
+    //    default Linux 1024-8192 starts dropping under pressure.
+    //  - **SO_SNDBUF** — 4 MiB on Linux (kernel doubles), 256 KiB
+    //    on macOS / BSD (no doubling). Bump via `RIVEX_SO_SNDBUF`.
+    //  - **TCP_QUICKACK** — Linux only, disabled by the kernel's
+    //    delayed-ACK to keep p50 sub-millisecond on small responses.
+    //  - **SO_REUSEPORT** — shared with multiple workers.
+    let plat = rivex_http::platform::Platform::detect();
+    let tuning = plat.tuning();
+
     let socket_addr: std::net::SocketAddr = addr.parse()?;
     let socket = socket2::Socket::new(
         match socket_addr {
@@ -30,24 +49,32 @@ pub(crate) async fn serve(
     )?;
     socket.set_reuse_address(true)?;
     #[cfg(unix)]
-    unsafe {
-        let value: libc::c_int = 1;
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_REUSEPORT,
-            &value as *const _ as *const libc::c_void,
-            std::mem::size_of_val(&value) as libc::socklen_t,
-        );
+    if plat.features.so_reuseport_defined {
+        unsafe {
+            let value: libc::c_int = 1;
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEPORT,
+                &value as *const _ as *const libc::c_void,
+                std::mem::size_of_val(&value) as libc::socklen_t,
+            );
+        }
     }
     socket.set_nonblocking(true)?;
     socket.bind(&socket_addr.into())?;
-    socket.listen(8192)?;
+    socket.listen(tuning.backlog as libc::c_int)?;
 
     let std_listener: std::net::TcpListener = socket.into();
     let listener = TcpListener::from_std(std_listener)?;
 
-    eprintln!("  Rivex server listening on {}", addr);
+    eprintln!(
+        "  Rivex async server listening on {} (backlog={}, sndbuf={}, engine={})",
+        addr,
+        tuning.backlog,
+        tuning.so_sndbuf,
+        tuning.engine,
+    );
 
     // Build the connection-builder once and share it across every accepted
     // socket. Defaults to Hyper's HTTP/1+HTTP/2 auto-negotiation but with
@@ -59,7 +86,7 @@ pub(crate) async fn serve(
         .http1()
         .pipeline_flush(true)
         .keep_alive(true)
-        .max_buf_size(64 * 1024);
+        .max_buf_size(tuning.max_buf_size);
     builder
         .http2()
         .initial_stream_window_size(2 * 1024 * 1024)
@@ -70,6 +97,7 @@ pub(crate) async fn serve(
         .keep_alive_timeout(Duration::from_secs(20));
     let builder = Arc::new(builder);
     let date_header = state.date_header.clone();
+    let sndbuf_per_stream = tuning.so_sndbuf;
 
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
@@ -89,32 +117,44 @@ pub(crate) async fn serve(
                 // Disable delayed-ACK (Linux-only) so the kernel doesn't
                 // bundle our response with its own ACK into one 40ms
                 // timer tick. Critical for sub-millisecond p50 on small
-                // responses.
-                #[cfg(target_os = "linux")]
-                unsafe {
-                    let fd = stream.as_raw_fd();
-                    let optval: libc::c_int = 1;
-                    libc::setsockopt(
-                        fd,
-                        libc::IPPROTO_TCP,
-                        libc::TCP_QUICKACK,
-                        &optval as *const _ as *const libc::c_void,
-                        std::mem::size_of_val(&optval) as libc::socklen_t,
-                    );
+                // responses. The auto-detect tells us whether the
+                // kernel exposes TCP_QUICKACK; on non-Linux it's a
+                // no-op so we silently skip.
+                if plat.features.tcp_quickack {
+                    #[cfg(target_os = "linux")]
+                    unsafe {
+                        let fd = stream.as_raw_fd();
+                        let optval: libc::c_int = 1;
+                        libc::setsockopt(
+                            fd,
+                            libc::IPPROTO_TCP,
+                            libc::TCP_QUICKACK,
+                            &optval as *const _ as *const libc::c_void,
+                            std::mem::size_of_val(&optval) as libc::socklen_t,
+                        );
+                    }
                 }
                 // Bump send buffer so the writer doesn't block when
                 // a burst of small responses hits the kernel at once.
+                // 4 MB lets us queue ~50k wrk pipeline=16 plaintext
+                // responses per connection without ever blocking the
+                // app on write(). Linux doubles the value internally
+                // (SO_SNDBUF is a minimum), so the actual buffer ends
+                // up around 8 MB. macOS / BSDs don't double and
+                // default to 256 KiB.
                 #[cfg(unix)]
-                unsafe {
-                    let fd = stream.as_raw_fd();
-                    let optval: libc::c_int = 256 * 1024;
-                    libc::setsockopt(
-                        fd,
-                        libc::SOL_SOCKET,
-                        libc::SO_SNDBUF,
-                        &optval as *const _ as *const libc::c_void,
-                        std::mem::size_of_val(&optval) as libc::socklen_t,
+                if sndbuf_per_stream > 0 {
+                    unsafe {
+                        let fd = stream.as_raw_fd();
+                        let optval: libc::c_int = sndbuf_per_stream as libc::c_int;
+                        libc::setsockopt(
+                            fd,
+                            libc::SOL_SOCKET,
+                            libc::SO_SNDBUF,
+                            &optval as *const _ as *const libc::c_void,
+                            std::mem::size_of_val(&optval) as libc::socklen_t,
                     );
+                    }
                 }
                 // Detect dead idle keepalive peers within ~30s. Without this,
                 // a half-closed socket sits in our accept-queue forever and

@@ -603,6 +603,44 @@ fn negotiate_language(
 }
 
 // =========================================================================
+// Security headers builder (migrated from Middleware.middleware.SecurityHeadersMiddleware)
+// =========================================================================
+
+#[pyfunction]
+#[pyo3(signature = (hsts=true, hsts_max_age=31536000, hsts_include_subdomains=true, content_type_nosniff=true, frame_options="DENY", xss_protection=true, referrer_policy="strict-origin-when-cross-origin"))]
+fn build_security_headers(
+    hsts: bool,
+    hsts_max_age: u32,
+    hsts_include_subdomains: bool,
+    content_type_nosniff: bool,
+    frame_options: Option<&str>,
+    xss_protection: bool,
+    referrer_policy: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = Vec::with_capacity(5);
+    if hsts {
+        let mut val = format!("max-age={}", hsts_max_age);
+        if hsts_include_subdomains {
+            val.push_str("; includeSubDomains");
+        }
+        headers.push(("strict-transport-security".into(), val));
+    }
+    if content_type_nosniff {
+        headers.push(("x-content-type-options".into(), "nosniff".into()));
+    }
+    if let Some(fo) = frame_options {
+        headers.push(("x-frame-options".into(), fo.to_string()));
+    }
+    if xss_protection {
+        headers.push(("x-xss-protection".into(), "1; mode=block".into()));
+    }
+    if let Some(rp) = referrer_policy {
+        headers.push(("referrer-policy".into(), rp.to_string()));
+    }
+    headers
+}
+
+// =========================================================================
 // Module registration
 // =========================================================================
 
@@ -629,5 +667,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(negotiate_content_type, m)?)?;
     m.add_function(wrap_pyfunction!(parse_accept_language, m)?)?;
     m.add_function(wrap_pyfunction!(negotiate_language, m)?)?;
+    // Security headers (migrated from Python SecurityHeadersMiddleware)
+    m.add_function(wrap_pyfunction!(build_security_headers, m)?)?;
     Ok(())
 }

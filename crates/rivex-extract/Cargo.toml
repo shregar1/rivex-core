@@ -1,0 +1,25 @@
+[package]
+name = "rivex-extract"
+description = "Typed extractors, IntoResponse, and ergonomic Handler traits for Rivex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["web", "http", "extractor", "handler", "framework"]
+categories = ["web-programming::http-server"]
+
+[dependencies]
+rivex-http   = { workspace = true }
+rivex-server = { workspace = true }
+bytes        = { workspace = true }
+http         = { workspace = true }
+serde        = { workspace = true }
+serde_json   = { workspace = true }
+tokio        = { workspace = true }
+rivex-openapi = { workspace = true }
+percent-encoding = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+rivex-macros = { workspace = true }

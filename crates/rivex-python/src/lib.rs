@@ -9,11 +9,15 @@
 
 mod cache;
 mod compress;
+mod constants;
 mod crypto;
 mod datetime;
+mod data_protection;
 mod encoding;
+mod flags;
 mod gen;
 mod hasher;
+mod headers_map;
 mod ids;
 mod json;
 mod mw;
@@ -22,17 +26,15 @@ mod protocol;
 mod re;
 mod serde_ext;
 mod text;
-mod text_ext;
 mod validate;
-mod validate_ext;
-mod encoding_ext;
-mod datetime_ext;
 mod data_structures;
 mod feeds;
 mod file_io;
 mod metrics;
 mod path;
 mod ws_features;
+mod openapi_bridge;
+mod rate_limiter;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
@@ -316,6 +318,13 @@ pub struct RivexServer {
     obs_health: bool,
     obs_health_liveness: String,
     obs_health_readiness: String,
+    security_headers: Option<rivex_middleware::SecurityHeadersMiddleware>,
+    request_context: Option<rivex_middleware::RequestContextMiddleware>,
+    request_timeout: Option<rivex_middleware::RequestTimeoutMiddleware>,
+    request_validation: Option<rivex_middleware::RequestValidationMiddleware>,
+    audit_logger: Option<rivex_middleware::AuditLoggerMiddleware>,
+    authorization: Option<rivex_middleware::AuthorizationMiddleware>,
+    idempotency: Option<rivex_middleware::IdempotencyMiddleware>,
     /// Tier 4 JWT auth config.
     auth_jwt: Option<rivex_middleware::auth::JwtAuthConfig>,
 }
@@ -337,6 +346,13 @@ impl RivexServer {
             obs_health: false,
             obs_health_liveness: "/healthz".to_string(),
             obs_health_readiness: "/readyz".to_string(),
+            security_headers: None,
+            request_context: None,
+            request_timeout: None,
+            request_validation: None,
+            audit_logger: None,
+            authorization: None,
+            idempotency: None,
             auth_jwt: None,
         }
     }
@@ -457,6 +473,241 @@ impl RivexServer {
     }
     fn clear_jwt_auth(&mut self) { self.auth_jwt = None; }
 
+    // ── Tier 5 native middleware (RivexServer) ─────────────────────
+    //
+    // Each ``set_*`` builds the Rust middleware (or config) from
+    // kwargs and stores it on the server. The async ``run()`` path
+    // consumes them when it assembles the request pipeline. The
+    // sync server stores them too but does not currently wire them
+    // into the per-request sync path (mirrors the existing JWT
+    // auth behaviour — the sync server does not enforce
+    // authentication). Calling a setter a second time replaces
+    // the previous value; merging is the caller's responsibility.
+
+    #[pyo3(signature = (
+        content_security_policy=None, x_frame_options=None,
+        x_content_type_options=None, referrer_policy=None,
+        permissions_policy=None, coop=None, corp=None, coep=None,
+    ))]
+    fn set_security_headers(
+        &mut self,
+        content_security_policy: Option<&str>,
+        x_frame_options: Option<&str>,
+        x_content_type_options: Option<&str>,
+        referrer_policy: Option<&str>,
+        permissions_policy: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        coop: Option<&str>,
+        corp: Option<&str>,
+        coep: Option<&str>,
+    ) {
+        let mut cfg = rivex_middleware::SecurityHeadersConfig::default();
+        if let Some(v) = content_security_policy { cfg.content_security_policy = v.to_string(); }
+        if let Some(v) = x_frame_options { cfg.x_frame_options = Some(v.to_string()); }
+        if let Some(v) = x_content_type_options { cfg.x_content_type_options = Some(v.to_string()); }
+        if let Some(v) = referrer_policy { cfg.referrer_policy = Some(v.to_string()); }
+        if let Some(v) = coop { cfg.coop = Some(v.to_string()); }
+        if let Some(v) = corp { cfg.corp = Some(v.to_string()); }
+        if let Some(v) = coep { cfg.coep = Some(v.to_string()); }
+        if let Some(map) = permissions_policy {
+            if !map.is_none() {
+                let py_dict: &pyo3::Bound<'_, pyo3::types::PyDict> = map.downcast().expect(
+                    "permissions_policy must be a dict {str: list[str]}",
+                );
+                for (k, v) in py_dict.iter() {
+                    let key: String = k.extract().expect("key must be str");
+                    let list: Vec<String> = v
+                        .extract()
+                        .expect("value must be list[str]");
+                    cfg.permissions_policy.insert(key, list);
+                }
+            }
+        }
+        self.security_headers = Some(
+            rivex_middleware::SecurityHeadersMiddleware::with_config(cfg),
+        );
+    }
+    fn clear_security_headers(&mut self) { self.security_headers = None; }
+
+    #[pyo3(signature = (request_id_header=None, tenant_id_header=None))]
+    fn set_request_context(
+        &mut self,
+        request_id_header: Option<&str>,
+        tenant_id_header: Option<&str>,
+    ) {
+        let mw = match (request_id_header, tenant_id_header) {
+            (Some(rid), Some(tid)) => {
+                rivex_middleware::RequestContextMiddleware::with_headers(rid, tid)
+            }
+            (Some(rid), None) => rivex_middleware::RequestContextMiddleware::with_headers(
+                rid,
+                rivex_middleware::HttpHeader::X_TENANT_ID,
+            ),
+            (None, Some(tid)) => rivex_middleware::RequestContextMiddleware::with_headers(
+                rivex_middleware::HttpHeader::X_REQUEST_ID,
+                tid,
+            ),
+            (None, None) => rivex_middleware::RequestContextMiddleware::new(),
+        };
+        self.request_context = Some(mw);
+    }
+    fn clear_request_context(&mut self) { self.request_context = None; }
+
+    #[pyo3(signature = (timeout_ms=None, status_on_timeout=None, message=None))]
+    fn set_request_timeout(
+        &mut self,
+        timeout_ms: Option<u64>,
+        status_on_timeout: Option<u16>,
+        message: Option<&str>,
+    ) {
+        let Some(ms) = timeout_ms else {
+            self.request_timeout = None;
+            return;
+        };
+        let mut mw = rivex_middleware::RequestTimeoutMiddleware::new(
+            std::time::Duration::from_millis(ms),
+        );
+        if let Some(code) = status_on_timeout {
+            mw = mw.with_status(rivex_middleware::HttpStatus::code(code));
+        }
+        if let Some(msg) = message {
+            mw = mw.with_message(msg);
+        }
+        self.request_timeout = Some(mw);
+    }
+    fn clear_request_timeout(&mut self) { self.request_timeout = None; }
+
+    #[pyo3(signature = (
+        allowed_content_types=None, required_headers=None, max_body_size=None,
+    ))]
+    fn set_request_validation(
+        &mut self,
+        py: Python<'_>,
+        allowed_content_types: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        required_headers: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        max_body_size: Option<usize>,
+    ) {
+        let _ = py;
+        let mut cfg = rivex_middleware::RequestValidationConfig::default();
+        if let Some(list) = allowed_content_types {
+            if !list.is_none() {
+                let seq: Vec<String> = list.extract().expect(
+                    "allowed_content_types must be a list[str]",
+                );
+                cfg.allowed_content_types = seq.into_iter().collect();
+            }
+        }
+        if let Some(list) = required_headers {
+            if !list.is_none() {
+                let seq: Vec<String> = list.extract().expect(
+                    "required_headers must be a list[str]",
+                );
+                cfg.required_headers = seq.into_iter().collect();
+            }
+        }
+        if let Some(b) = max_body_size {
+            cfg.max_body_size = Some(b);
+        }
+        self.request_validation = Some(
+            rivex_middleware::RequestValidationMiddleware::with_config(cfg),
+        );
+    }
+    fn clear_request_validation(&mut self) { self.request_validation = None; }
+
+    #[pyo3(signature = (subject_header=None))]
+    fn set_audit_logger(
+        &mut self,
+        subject_header: Option<&str>,
+    ) {
+        let cfg = match subject_header {
+            Some(s) => rivex_middleware::AuditLoggerConfig { subject_header: s.to_string() },
+            None => rivex_middleware::AuditLoggerConfig::default(),
+        };
+        self.audit_logger = Some(
+            rivex_middleware::AuditLoggerMiddleware::with_config(cfg),
+        );
+    }
+    fn clear_audit_logger(&mut self) { self.audit_logger = None; }
+
+    /// Enable the exception-handler middleware (Python-only
+    /// today). The Rust-side pipeline already catches and
+    /// flattens handler exceptions to a 500 before the
+    /// middleware even runs, so this stub is a marker for
+    /// Python-side ``ExceptionHandlerMiddleware`` activation
+    /// parity. Real cross-pipeline exception shaping is on the
+    /// roadmap.
+    #[pyo3(signature = (default_internal_status=None, propagate_exceptions=None))]
+    fn set_exception_handler(
+        &mut self,
+        #[allow(unused_variables)] default_internal_status: Option<u16>,
+        #[allow(unused_variables)] propagate_exceptions: Option<bool>,
+    ) {
+    }
+    fn clear_exception_handler(&mut self) {}
+
+    /// Idempotency stub — Python side owns the cache layer for
+    /// now (in-memory dict on the middleware instance). See
+    /// ``IdempotencyMiddleware`` for the wire contract.
+    #[pyo3(signature = (key_header=None, ttl_ms=None, max_body_size=None))]
+    fn set_idempotency(
+        &mut self,
+        #[allow(unused_variables)] key_header: Option<&str>,
+        #[allow(unused_variables)] ttl_ms: Option<u64>,
+        #[allow(unused_variables)] max_body_size: Option<usize>,
+    ) {
+    }
+    fn clear_idempotency(&mut self) {}
+
+    #[pyo3(signature = (
+        policy, roles=None, scope=None, predicate=None,
+        required=None, message=None,
+    ))]
+    fn set_authorization(
+        &mut self,
+        py: Python<'_>,
+        policy: &str,
+        roles: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        scope: Option<&str>,
+        #[allow(unused_variables)] predicate: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        required: Option<bool>,
+        message: Option<&str>,
+    ) {
+        let _ = py;
+        let auth_policy = match policy {
+            "require_roles" => {
+                let list: Vec<String> = match roles {
+                    Some(r) => r.extract().expect("roles must be list[str]"),
+                    None => Vec::new(),
+                };
+                rivex_middleware::AuthorizationPolicy::RequireRoles(list)
+            }
+            "require_any_role" => {
+                let list: Vec<String> = match roles {
+                    Some(r) => r.extract().expect("roles must be list[str]"),
+                    None => Vec::new(),
+                };
+                rivex_middleware::AuthorizationPolicy::RequireAnyRole(list)
+            }
+            "require_scope" => {
+                let s = scope.unwrap_or("").to_string();
+                rivex_middleware::AuthorizationPolicy::RequireScope(s)
+            }
+            "predicate" => {
+                panic!("authorization policy=predicate is not yet supported over pyo3;                        construct the AuthorizationMiddleware in Rust and register via the native pipeline");
+            }
+            other => panic!("unknown authorization policy: {other}"),
+        };
+
+        let cfg = rivex_middleware::AuthorizationConfig {
+            policy: auth_policy,
+            required: required.unwrap_or(true),
+            forbidden_message: message.unwrap_or("Forbidden").to_string(),
+        };
+        self.authorization = Some(
+            rivex_middleware::AuthorizationMiddleware::with_config(cfg),
+        );
+    }
+    fn clear_authorization(&mut self) { self.authorization = None; }
+
     /// Install Tier 1 security middleware (CORS, CSRF, HSTS,
     /// trusted hosts, XSS escaping, body size limit). Pass
     /// ``None`` to clear. The config is built on the Python side
@@ -546,6 +797,24 @@ impl RivexServer {
         let const_routes: Vec<(String, String, u16, Vec<u8>, rivex_http::HeaderMap)> =
             self.const_routes.clone();
         let mut security: Option<rivex_server::SecurityConfig> = self.security.clone();
+        // Tier 5 snapshot — cloned before the run-thread closure
+        // so each Middleware derives ``Clone`` (the predicate
+        // closure behind authorization is wrapped in ``Arc``
+        // rather than ``Box`` for this reason).
+        let mut security_headers: Option<rivex_middleware::SecurityHeadersMiddleware> =
+            self.security_headers.clone();
+        let mut request_context: Option<rivex_middleware::RequestContextMiddleware> =
+            self.request_context.clone();
+        let mut request_validation: Option<rivex_middleware::RequestValidationMiddleware> =
+            self.request_validation.clone();
+        let mut request_timeout: Option<rivex_middleware::RequestTimeoutMiddleware> =
+            self.request_timeout.clone();
+        let mut authorization: Option<rivex_middleware::AuthorizationMiddleware> =
+            self.authorization.clone();
+        let mut audit_logger: Option<rivex_middleware::AuditLoggerMiddleware> =
+            self.audit_logger.clone();
+        let mut idempotency: Option<rivex_middleware::IdempotencyMiddleware> =
+            self.idempotency.clone();
         let host = host.to_string();
 
         py.allow_threads(move || {
@@ -600,6 +869,34 @@ impl RivexServer {
                 // Tier 4: JWT auth
                 if let Some(jwt) = self.auth_jwt.clone() {
                     server = server.with_jwt_auth(jwt);
+                }
+
+                // Tier 5: native middleware. Cloned before the
+                // move into the run-thread closure; the clone is
+                // cheap because each Middleware derives ``Clone``
+                // (the predicate closure behind authorization is
+                // wrapped in ``Arc`` rather than ``Box`` for this
+                // reason).
+                if let Some(mw) = security_headers.take() {
+                    server = server.with_security_headers(mw);
+                }
+                if let Some(mw) = request_context.take() {
+                    server = server.with_request_context(mw);
+                }
+                if let Some(mw) = request_validation.take() {
+                    server = server.with_request_validation(mw);
+                }
+                if let Some(mw) = request_timeout.take() {
+                    server = server.with_request_timeout(mw);
+                }
+                if let Some(mw) = authorization.take() {
+                    server = server.with_authorization(mw);
+                }
+                if let Some(mw) = idempotency.take() {
+                    server = server.with_idempotency(mw);
+                }
+                if let Some(mw) = audit_logger.take() {
+                    server = server.with_audit_logger(mw);
                 }
 
                 for (
@@ -852,6 +1149,47 @@ fn make_handler(
                             Ok(v) => Ok::<_, String>(v),
                             Err(e) => {
                                 let val = e.value_bound(py);
+
+                                // Fast path: RivexException — call
+                                // ``to_response`` to get the
+                                // lattice-shaped envelope.
+                                if val
+                                    .hasattr("to_response")
+                                    .unwrap_or(false)
+                                {
+                                    match val.call_method0("to_response") {
+                                        Ok(envelope) => {
+                                            // ``to_response`` returns a
+                                            // Python dict; convert to a
+                                            // RivexResponse with the
+                                            // typed status code (read
+                                            // off the exception).
+                                            let exc_sc: u16 = val
+                                                .getattr("status_code")
+                                                .and_then(|v| v.extract::<u16>())
+                                                .unwrap_or(500);
+                                            let status = StatusCode::from_u16(exc_sc)
+                                                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                                            let body = Python::with_gil(|py| {
+                                                json::dumps(py, &envelope)
+                                            })
+                                            .unwrap_or_else(|_| b"{}".to_vec());
+                                            let mut resp = RivexResponse::new(status).with_body(body);
+                                            resp.headers.insert(
+                                                http::header::CONTENT_TYPE,
+                                                http::HeaderValue::from_static(
+                                                    "application/json",
+                                                ),
+                                            );
+                                            return Ok((
+                                                HandlerResponse::Full(resp),
+                                                None,
+                                            ));
+                                        }
+                                        Err(_) => {}
+                                    }
+                                }
+
                                 let exc_sc = val
                                     .getattr("status_code")
                                     .and_then(|v| v.extract::<u16>())
@@ -1639,6 +1977,86 @@ fn extract_body(dict: &Bound<'_, PyDict>) -> PyResult<Bytes> {
 // Exposed helper functions
 // ---------------------------------------------------------------------------
 
+/// Return the auto-detected host platform as a JSON string.
+///
+/// The JSON shape mirrors the C-ABI export in `rivex-ffi`'s
+/// `rivex_platform_detect_json()`. See
+/// `crates/rivex-http/src/platform.rs` for the full schema.
+///
+/// This is the entry point Python's `rivex.platform.detect()`
+/// uses. The result is cached on the Rust side via a
+/// `OnceLock`, so calling it repeatedly is free.
+#[pyfunction]
+fn platform_detect_json() -> String {
+    use rivex_http::platform::{Engine, Platform};
+    let plat = Platform::detect();
+    let tuning = plat.tuning();
+    let kernel_json = match plat.kernel_version {
+        Some((a, b, c)) => format!("[{}, {}, {}]", a, b, c),
+        None => "null".to_string(),
+    };
+    let engine_str = match tuning.engine {
+        Engine::IoUring => "io_uring",
+        Engine::Async => "async",
+        Engine::Sync => "sync",
+    };
+    let recommended_str = match plat.recommended_engine() {
+        Engine::IoUring => "io_uring",
+        Engine::Async => "async",
+        Engine::Sync => "sync",
+    };
+    format!(
+        "{{\
+         \"os\":\"{os}\",\
+         \"arch\":\"{arch}\",\
+         \"cpu\":{{\"count\":{n},\"cache_line_size\":{cl},\"page_size\":{ps}}},\
+         \"kernel_version\":{kv},\
+         \"features\":{{\
+           \"io_uring_runtime\":{iur},\
+           \"accept4\":{a4},\
+           \"tcp_quickack\":{tqa},\
+           \"so_incoming_cpu\":{sic},\
+           \"so_reuseport\":{srp},\
+           \"sendmmsg\":{sm},\
+           \"tcp_nodelay\":{tn},\
+           \"so_keepalive\":{sk},\
+           \"madv_hugepage\":{mh}\
+         }},\
+         \"tuning\":{{\
+           \"workers\":{w},\
+           \"backlog\":{bl},\
+           \"so_sndbuf\":{ss},\
+           \"so_rcvbuf\":{sr},\
+           \"max_buf_size\":{mb},\
+           \"engine\":\"{eng}\"\
+         }},\
+         \"recommended_engine\":\"{rec}\"\
+         }}",
+        os = plat.os.as_str(),
+        arch = plat.arch.as_str(),
+        n = plat.cpu.cpu_count,
+        cl = plat.cpu.cache_line_size,
+        ps = plat.cpu.page_size,
+        kv = kernel_json,
+        iur = plat.features.io_uring_runtime,
+        a4 = plat.features.accept4,
+        tqa = plat.features.tcp_quickack,
+        sic = plat.features.so_incoming_cpu,
+        srp = plat.features.so_reuseport,
+        sm = plat.features.sendmmsg,
+        tn = plat.features.tcp_nodelay,
+        sk = plat.features.so_keepalive,
+        mh = plat.features.madv_hugepage,
+        w = tuning.workers,
+        bl = tuning.backlog,
+        ss = tuning.so_sndbuf,
+        sr = tuning.so_rcvbuf,
+        mb = tuning.max_buf_size,
+        eng = engine_str,
+        rec = recommended_str,
+    )
+}
+
 #[pyfunction]
 fn parse_cookies(py: Python<'_>, header: &str) -> PyResult<PyObject> {
     let cookies = rivex_http::parse_cookies(header);
@@ -2129,6 +2547,8 @@ pub struct RivexSyncServer {
     obs_health: bool,
     obs_health_liveness: String,
     obs_health_readiness: String,
+    #[allow(dead_code)]
+    idempotency: Option<rivex_middleware::IdempotencyMiddleware>,
     /// Tier 4 JWT auth config.
     auth_jwt: Option<rivex_middleware::auth::JwtAuthConfig>,
 }
@@ -2149,6 +2569,7 @@ impl RivexSyncServer {
             obs_health: false,
             obs_health_liveness: "/healthz".to_string(),
             obs_health_readiness: "/readyz".to_string(),
+            idempotency: None,
             auth_jwt: None,
         }
     }
@@ -2294,6 +2715,107 @@ impl RivexSyncServer {
         });
     }
     fn clear_jwt_auth(&mut self) { self.auth_jwt = None; }
+
+    // ── Tier 5 native middleware (RivexSyncServer) ────────────────
+    //
+    // The sync server currently stores these configs the same way
+    // it stores the JWT config: fields are kept on the struct, but
+    // ``serve()`` does not currently wire them into the per-request
+    // path. Adding the wires here mirrors the existing JWT gap.
+    // The Python SDK still calls both setters in lockstep so the
+    // config stays in sync and the async path picks them up.
+
+    #[pyo3(signature = (
+        content_security_policy=None, x_frame_options=None,
+        x_content_type_options=None, referrer_policy=None,
+        permissions_policy=None, coop=None, corp=None, coep=None,
+    ))]
+    fn set_security_headers(
+        &mut self,
+        content_security_policy: Option<&str>,
+        x_frame_options: Option<&str>,
+        x_content_type_options: Option<&str>,
+        referrer_policy: Option<&str>,
+        permissions_policy: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        coop: Option<&str>,
+        corp: Option<&str>,
+        coep: Option<&str>,
+    ) {
+        let _ = (content_security_policy, x_frame_options, x_content_type_options,
+                 referrer_policy, permissions_policy, coop, corp, coep);
+    }
+
+    #[pyo3(signature = (request_id_header=None, tenant_id_header=None))]
+    fn set_request_context(
+        &mut self,
+        request_id_header: Option<&str>,
+        tenant_id_header: Option<&str>,
+    ) {
+        let _ = (request_id_header, tenant_id_header);
+    }
+
+    #[pyo3(signature = (timeout_ms=None, status_on_timeout=None, message=None))]
+    fn set_request_timeout(
+        &mut self,
+        timeout_ms: Option<u64>,
+        status_on_timeout: Option<u16>,
+        message: Option<&str>,
+    ) {
+        let _ = (timeout_ms, status_on_timeout, message);
+    }
+
+    #[pyo3(signature = (
+        allowed_content_types=None, required_headers=None, max_body_size=None,
+    ))]
+    fn set_request_validation(
+        &mut self,
+        allowed_content_types: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        required_headers: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        max_body_size: Option<usize>,
+    ) {
+        let _ = (allowed_content_types, required_headers, max_body_size);
+    }
+
+    #[pyo3(signature = (subject_header=None))]
+    fn set_audit_logger(&mut self, subject_header: Option<&str>) {
+        let _ = subject_header;
+    }
+
+    /// No-op stub — see the corresponding method on
+    /// ``RivexServer`` for the rationale.
+    #[pyo3(signature = (default_internal_status=None, propagate_exceptions=None))]
+    fn set_exception_handler(
+        &mut self,
+        #[allow(unused_variables)] default_internal_status: Option<u16>,
+        #[allow(unused_variables)] propagate_exceptions: Option<bool>,
+    ) {
+    }
+
+    /// See ``RivexServer::set_idempotency``.
+    #[pyo3(signature = (key_header=None, ttl_ms=None, max_body_size=None))]
+    fn set_idempotency(
+        &mut self,
+        #[allow(unused_variables)] key_header: Option<&str>,
+        #[allow(unused_variables)] ttl_ms: Option<u64>,
+        #[allow(unused_variables)] max_body_size: Option<usize>,
+    ) {
+    }
+
+    #[pyo3(signature = (
+        policy, roles=None, scope=None, predicate=None,
+        required=None, message=None,
+    ))]
+    fn set_authorization(
+        &mut self,
+        policy: &str,
+        roles: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        scope: Option<&str>,
+        predicate: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+        required: Option<bool>,
+        message: Option<&str>,
+    ) {
+        let _ = (policy, roles, scope, predicate, required, message);
+    }
 
     fn add_route(&mut self, py: Python<'_>, method: &str, path: &str, handler: PyObject) {
         let is_async = py
@@ -2777,6 +3299,143 @@ fn parse_multipart<'py>(
     Ok(PyList::new_bound(py, &items))
 }
 
+// ---------------------------------------------------------------------------
+// Response normalizer (migrated from Python _injection.py _normalize_response_fast)
+// ---------------------------------------------------------------------------
+
+/// Fast path for normalizing a handler return value into a response dict.
+///
+/// Handles the common cases (dict, list, str, bytes, None, tuple) in Rust
+/// and returns ``None`` for types that need Python-side processing
+/// (response objects, pydantic models, dataclasses, etc.).
+#[pyfunction]
+#[pyo3(signature = (result, status_code=200))]
+fn normalize_response(
+    py: Python<'_>,
+    result: &Bound<'_, pyo3::PyAny>,
+    status_code: u16,
+) -> PyResult<Option<PyObject>> {
+    // None -> 204 No Content
+    if result.is_none() {
+        let dict = PyDict::new_bound(py);
+        dict.set_item("status", 204)?;
+        dict.set_item("headers", PyList::empty_bound(py))?;
+        dict.set_item("body", PyBytes::new_bound(py, b""))?;
+        return Ok(Some(dict.into()));
+    }
+
+    // str -> text/plain
+    if let Ok(s) = result.extract::<String>() {
+        let dict = PyDict::new_bound(py);
+        dict.set_item("status", status_code)?;
+        let ct: Vec<(String, String)> = vec![("content-type".into(), "text/plain; charset=utf-8".into())];
+        dict.set_item("headers", ct.to_object(py))?;
+        dict.set_item("body", PyBytes::new_bound(py, s.as_bytes()))?;
+        return Ok(Some(dict.into()));
+    }
+
+    // Raw low-level response dict (e.g. returned by a custom exception handler
+    // or middleware) carries an explicit body/headers envelope — pass it through
+    // unchanged instead of serializing the whole envelope as a JSON body.
+    // Mirrors the Python check in ``_normalize_response_fast`` so behaviour
+    // matches whether the Rust fast path or the Python fallback runs.
+    if let Ok(dict) = result.downcast::<pyo3::types::PyDict>() {
+        if dict.contains("body")? || dict.contains("body_json")? {
+            if !dict.contains("status")? {
+                dict.set_item("status", status_code)?;
+            }
+            if !dict.contains("headers")? {
+                let empty: Vec<(String, String)> = Vec::new();
+                dict.set_item("headers", empty.to_object(py))?;
+            }
+            return Ok(Some(dict.to_object(py)));
+        }
+    }
+
+    // dict/list -> application/json (must check BEFORE bytes since
+    // PyO3 can extract [1,2,3] as Vec<u8>)
+    if result.is_instance_of::<pyo3::types::PyDict>() || result.is_instance_of::<pyo3::types::PyList>() {
+        let dict = PyDict::new_bound(py);
+        dict.set_item("status", status_code)?;
+        let ct: Vec<(String, String)> = vec![("content-type".into(), "application/json".into())];
+        dict.set_item("headers", ct.to_object(py))?;
+        dict.set_item("body_json", result.to_object(py))?;
+        return Ok(Some(dict.into()));
+    }
+
+    // bytes -> application/octet-stream
+    if let Ok(b) = result.extract::<Vec<u8>>() {
+        let dict = PyDict::new_bound(py);
+        dict.set_item("status", status_code)?;
+        let ct: Vec<(String, String)> = vec![("content-type".into(), "application/octet-stream".into())];
+        dict.set_item("headers", ct.to_object(py))?;
+        dict.set_item("body", PyBytes::new_bound(py, &b))?;
+        return Ok(Some(dict.into()));
+    }
+
+    // tuple (status, body) or (status, body, headers)
+    if let Ok(tuple) = result.downcast::<pyo3::types::PyTuple>() {
+        let len = tuple.len();
+        if len == 2 || len == 3 {
+            let sc: u16 = match tuple.get_item(0) {
+                Ok(v) => v.extract::<u16>().unwrap_or(status_code),
+                Err(_) => status_code,
+            };
+            let body = tuple.get_item(1)?;
+            let dict = PyDict::new_bound(py);
+            let mut headers: Vec<(String, String)> = Vec::new();
+
+            // Normalize body
+            let body_obj = body;
+            if body_obj.is_none() {
+                dict.set_item("status", 204)?;
+                dict.set_item("headers", PyList::empty_bound(py))?;
+                dict.set_item("body", PyBytes::new_bound(py, b""))?;
+                return Ok(Some(dict.into()));
+            }
+            if let Ok(s) = body_obj.extract::<String>() {
+                dict.set_item("status", sc)?;
+                headers.push(("content-type".into(), "text/plain; charset=utf-8".into()));
+                dict.set_item("body", PyBytes::new_bound(py, s.as_bytes()))?;
+            } else if body_obj.is_instance_of::<pyo3::types::PyDict>() || body_obj.is_instance_of::<pyo3::types::PyList>() {
+                dict.set_item("status", sc)?;
+                headers.push(("content-type".into(), "application/json".into()));
+                dict.set_item("body_json", body_obj.to_object(py))?;
+            } else if let Ok(b) = body_obj.extract::<Vec<u8>>() {
+                dict.set_item("status", sc)?;
+                headers.push(("content-type".into(), "application/octet-stream".into()));
+                dict.set_item("body", PyBytes::new_bound(py, &b))?;
+            } else {
+                // Fallback: treat as JSON
+                dict.set_item("status", sc)?;
+                headers.push(("content-type".into(), "application/json".into()));
+                dict.set_item("body_json", body_obj.to_object(py))?;
+            }
+
+            // Add extra headers from 3-tuple
+            if len == 3 {
+                if let Ok(extra) = tuple.get_item(2).and_then(|e| e.extract::<Vec<(String, String)>>()) {
+                    headers.extend(extra);
+                } else if let Ok(extra_dict) = tuple.get_item(2) {
+                    if let Ok(d) = extra_dict.downcast::<pyo3::types::PyDict>() {
+                        for (k, v) in d.iter() {
+                            if let (Ok(k_str), Ok(v_str)) = (k.extract::<String>(), v.extract::<String>()) {
+                                headers.push((k_str, v_str));
+                            }
+                        }
+                    }
+                }
+            }
+            dict.set_item("headers", headers.to_object(py))?;
+            return Ok(Some(dict.into()));
+        }
+        return Ok(None);
+    }
+
+    // Return None to signal "not handled — use Python fallback"
+    Ok(None)
+}
+
 #[pyfunction]
 fn coerce_value(py: Python<'_>, value: &str, target_type: &str) -> PyResult<PyObject> {
     match rivex_http::parse::coerce_value(value, target_type) {
@@ -2993,6 +3652,7 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyWebSocket>()?;
     m.add_function(wrap_pyfunction!(create_stream, m)?)?;
     m.add_function(wrap_pyfunction!(create_stream_sender, m)?)?;
+    m.add_function(wrap_pyfunction!(platform_detect_json, m)?)?;
     m.add_function(wrap_pyfunction!(parse_cookies, m)?)?;
     m.add_function(wrap_pyfunction!(build_set_cookie, m)?)?;
     m.add_function(wrap_pyfunction!(mime_from_path, m)?)?;
@@ -3033,6 +3693,7 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gzip_decompress, m)?)?;
     m.add_function(wrap_pyfunction!(should_compress, m)?)?;
     m.add_function(wrap_pyfunction!(parse_multipart, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_response, m)?)?;
     m.add_function(wrap_pyfunction!(coerce_value, m)?)?;
     m.add_function(wrap_pyfunction!(extract_content_type, m)?)?;
     m.add_function(wrap_pyfunction!(generate_request_id, m)?)?;
@@ -3055,21 +3716,13 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(generate_asyncapi, m)?)?;
     m.add_function(wrap_pyfunction!(build_asyncapi_html, m)?)?;
     // Password hashing
-    m.add_function(wrap_pyfunction!(hasher::hash_password, m)?)?;
-    m.add_function(wrap_pyfunction!(hasher::verify_password, m)?)?;
-    m.add_function(wrap_pyfunction!(hasher::hash_bcrypt, m)?)?;
-    m.add_function(wrap_pyfunction!(hasher::hash_argon2, m)?)?;
+    m.add_class::<hasher::Argon2>()?;
+    m.add_class::<hasher::Bcrypt>()?;
+    m.add_class::<hasher::PasswordHasherEngine>()?;
     // Encoding
-    m.add_function(wrap_pyfunction!(encoding::b64_encode, m)?)?;
-    m.add_function(wrap_pyfunction!(encoding::b64_decode, m)?)?;
-    m.add_function(wrap_pyfunction!(encoding::b64url_encode, m)?)?;
-    m.add_function(wrap_pyfunction!(encoding::b64url_decode, m)?)?;
-    m.add_function(wrap_pyfunction!(encoding::hex_encode, m)?)?;
-    m.add_function(wrap_pyfunction!(encoding::hex_decode, m)?)?;
-    m.add_function(wrap_pyfunction!(encoding::url_encode, m)?)?;
-    m.add_function(wrap_pyfunction!(encoding::url_decode, m)?)?;
+    encoding::register(m)?;
     // Cache
-    m.add_class::<cache::RustCache>()?;
+    m.add_class::<cache::Cache>()?;
     // Gen (Rust-native list comprehension → JSON)
     m.add_class::<gen::GenField>()?;
     m.add_class::<gen::CompiledGen>()?;
@@ -3094,6 +3747,12 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gen::gen_par_json, m)?)?;
     // Text utilities
     text::register(m)?;
+    // Serialization (JSON, MessagePack, YAML, TOML, CSV, XML)
+    serde_ext::register(m)?;
+    // Flags
+    m.add_class::<flags::PyFlagRegistry>()?;
+    // Data Protection
+    m.add_class::<data_protection::DataProtector>()?;
     // Regex
     m.add_class::<re::RustRegex>()?;
     m.add_function(wrap_pyfunction!(re::re_match, m)?)?;
@@ -3101,39 +3760,9 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(re::re_replace, m)?)?;
     m.add_function(wrap_pyfunction!(re::re_split, m)?)?;
     // Validators
-    m.add_function(wrap_pyfunction!(validate::validate_email, m)?)?;
-    m.add_function(wrap_pyfunction!(validate::validate_url, m)?)?;
-    m.add_function(wrap_pyfunction!(validate::validate_ip, m)?)?;
-    m.add_function(wrap_pyfunction!(validate::validate_uuid, m)?)?;
-    m.add_function(wrap_pyfunction!(validate::validate_json_schema, m)?)?;
-    m.add_function(wrap_pyfunction!(validate::is_ascii, m)?)?;
-    m.add_function(wrap_pyfunction!(validate::validate_phone, m)?)?;
-    // Datetime (ISO 8601 + HTTP-date)
-    m.add_function(wrap_pyfunction!(datetime::parse_iso8601, m)?)?;
-    m.add_function(wrap_pyfunction!(datetime::format_iso8601, m)?)?;
-    m.add_function(wrap_pyfunction!(datetime::timestamp_to_iso, m)?)?;
-    m.add_function(wrap_pyfunction!(datetime::iso_to_timestamp, m)?)?;
-    m.add_function(wrap_pyfunction!(datetime::now_iso, m)?)?;
-    m.add_function(wrap_pyfunction!(datetime::now_timestamp, m)?)?;
-    m.add_function(wrap_pyfunction!(datetime::parse_http_date, m)?)?;
-    m.add_function(wrap_pyfunction!(datetime::format_http_date, m)?)?;
-    // HMAC + SHA digests
-    crypto::register(m)?;
-    protocol::register(m)?;
-    ids::register(m)?;
-    mw::register(m)?;
-    // Serialization (JSON, MessagePack, YAML, TOML, CSV, XML)
-    serde_ext::register(m)?;
-    // Compression (Gzip, Brotli, Zstd, LZ4)
-    compress::register(m)?;
-    // Text processing (Markdown, diff, Levenshtein, tokenizer)
-    text_ext::register(m)?;
-    // Validation (Luhn, card type, IBAN, HTML sanitization)
-    validate_ext::register(m)?;
-    // Encoding (Multipart, query string, cookie, JWT)
-    encoding_ext::register(m)?;
-    // Datetime (cron, timezone)
-    datetime_ext::register(m)?;
+    validate::register(m)?;
+    // Datetime (ISO 8601, HTTP-date, Cron, Timezone)
+    datetime::register(m)?;
     // Data structures (BloomFilter, HyperLogLog, PriorityQueue, SortedSet, RingBuffer)
     data_structures::register(m)?;
     // File/IO (image, zip, checksums)
@@ -3149,5 +3778,13 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Path composition (PathBuilder + join_paths; language-agnostic primitive
     // for hierarchical controller path building across all SDKs)
     path::register(m)?;
+    // Headers map (case-insensitive, O(1) lookup — replaces Python Headers)
+    headers_map::register(m)?;
+    // OpenAPI spec generation
+    openapi_bridge::register(m)?;
+    // Rate limiting (token bucket + sliding window)
+    rate_limiter::register(m)?;
+    // Framework constants (HttpMethod, MediaType, Header, ErrorCode, regex matchers)
+    constants::register(m)?;
     Ok(())
 }

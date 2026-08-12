@@ -21,6 +21,16 @@ impl RivexResponse {
         self
     }
 
+    /// Convenience: serialise the value as JSON and set it as the
+    /// body. No content-type header is set here — callers that
+    /// want the client to parse it as JSON should also set
+    /// ``content-type`` via ``headers_mut()``.
+    pub fn with_json(mut self, value: &impl serde::Serialize) -> Self {
+        let bytes = serde_json::to_vec(value).unwrap_or_else(|_| b"null".to_vec());
+        self.body = Bytes::from(bytes);
+        self
+    }
+
     pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
         self.headers.insert(name, value);
         self
@@ -242,4 +252,29 @@ mod tests {
         let body_str = std::str::from_utf8(&resp.body).unwrap();
         assert!(body_str.contains("Internal Server Error"));
     }
+
+    #[test]
+    fn test_with_json_round_trip() {
+        let resp = RivexResponse::new(StatusCode::OK)
+            .with_json(&serde_json::json!({"hello": "world"}));
+        let body_str = std::str::from_utf8(&resp.body).unwrap();
+        assert!(body_str.contains("\"hello\":\"world\""));
+    }
+}
+
+// ─── Free helpers ──────────────────────────────────────────────
+
+/// Unix-seconds timestamp formatted as ``"1970-01-01T00:00:{secs}Z"``.
+///
+/// Used by the standardised response envelope to stamp every
+/// outgoing payload with the same shape as lattice's
+/// ``BaseResponseEnvelopeDTO.timestamp``. Avoid pulling in chrono;
+/// callers that need RFC-3339 with calendar dates should
+/// substitute `chrono`/``time`` at the consumer.
+pub fn iso8601_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("1970-01-01T00:00:{secs}Z")
 }

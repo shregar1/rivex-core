@@ -20,6 +20,8 @@ parking_lot = { workspace = true }
 jsonwebtoken = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+aes-gcm = "0.10"
+getrandom = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }

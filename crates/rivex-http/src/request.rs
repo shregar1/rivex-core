@@ -65,6 +65,38 @@ impl RivexRequest {
     }
 }
 
+// ─── Free helpers ──────────────────────────────────────────────
+
+/// Mint a fresh URN-style identifier of the form
+/// ``urn:rivex:<unix_ms>:<random_hex>``. Used to stamp envelopes
+/// (transactionUrn / referenceUrn) and to back the exception-
+/// handler middleware's correlation URN.
+///
+/// Not cryptographically random; sufficient for log correlation
+/// within a single process. Replace with a UUID-backed
+/// implementation if your compliance regime requires stronger
+/// guarantees.
+pub fn mint_urn() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::SystemTime;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let ms = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!("{:x}{:x}", ms.rotate_left(11) ^ count, count.rotate_left(7));
+    format!("urn:rivex:{ms:x}:{suffix}")
+}
+
+/// Mint a reference URN — the secondary identifier an audited
+/// mutation attaches to itself (e.g. ``"order:create:42"``).
+/// Caller passes their own domain tag.
+pub fn mint_reference_urn(domain: &str, identifier: &str) -> String {
+    format!("urn:rivex:ref:{domain}:{identifier}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

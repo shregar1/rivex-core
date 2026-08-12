@@ -1,0 +1,12 @@
+[package]
+name = "rivex-constant"
+description = "Shared constants used across the Rivex workspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["constants", "http", "limits"]
+categories = ["api-bindings"]
+
+[dependencies]
+http = { workspace = true }

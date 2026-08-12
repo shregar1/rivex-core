@@ -25,6 +25,7 @@
 #![allow(private_interfaces)]
 
 mod convert;
+mod platform;
 mod platform_metrics;
 
 use std::ffi::{CStr, CString};

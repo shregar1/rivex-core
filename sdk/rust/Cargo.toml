@@ -14,8 +14,11 @@ rivex-routing = { workspace = true }
 rivex-middleware = { workspace = true }
 rivex-ws = { workspace = true }
 rivex-server = { workspace = true }
+rivex-extract = { workspace = true }
+rivex-macros = { workspace = true }
 rivex-openapi = { workspace = true }
 rivex-asyncapi = { workspace = true }
+rivex-protocols = { workspace = true }
 
 # Re-export key types for convenience
 serde = { workspace = true }

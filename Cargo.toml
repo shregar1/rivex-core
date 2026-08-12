@@ -7,11 +7,16 @@ members = [
     "crates/rivex-openapi",
     "crates/rivex-ws",
     "crates/rivex-server",
+    "crates/rivex-extract",
+    "crates/rivex-macros",
     "crates/rivex-python",
     "crates/rivex-ffi",
     "crates/rivex-napi",
     "crates/rivex-plugins",
+    "crates/rivex-protocols",
     "crates/rivex-asyncapi",
+    "crates/rivex-constant",
+    "crates/rivex-algorithm",
     "crates/rivex-smoke-test",
     "sdk/rust",
 ]
@@ -31,6 +36,11 @@ rivex-openapi = { version = "0.1.0", path = "crates/rivex-openapi" }
 rivex-asyncapi = { version = "0.1.0", path = "crates/rivex-asyncapi" }
 rivex-ws = { version = "0.1.0", path = "crates/rivex-ws" }
 rivex-server = { version = "0.1.0", path = "crates/rivex-server" }
+rivex-extract = { version = "0.1.0", path = "crates/rivex-extract" }
+rivex-macros = { version = "0.1.0", path = "crates/rivex-macros" }
+rivex-protocols = { version = "0.1.0", path = "crates/rivex-protocols" }
+rivex-constant = { version = "0.1.0", path = "crates/rivex-constant" }
+rivex-algorithm = { version = "0.1.0", path = "crates/rivex-algorithm" }
 
 http = "1"
 bytes = "1"
