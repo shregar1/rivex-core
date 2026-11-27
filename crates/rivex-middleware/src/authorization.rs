@@ -1,32 +1,14 @@
-//! Authorization middleware.
-//!
-//! Provides a simple declarative permission gate that runs AFTER
-//! authentication (`auth.rs`). It reads the verified `JwtClaims`
-//! extension installed by `JwtAuthMiddleware` and rejects with
-//! `403 Forbidden` when the claims do not satisfy the configured
-//! policy.
-//!
-//! Policy types:
-//!
-//! - **RequireRoles** — request must carry ALL listed roles in
-//!   the `roles` claim (string array). Suitable for coarse-grained
-//!   checks ("admin only").
-//! - **RequireAnyRole** — request must carry AT LEAST ONE of the
-//!   listed roles.
-//! - **RequireScope** — request must carry the listed scope (an
-//!   OAuth-style "scope" string claim).
-//! - **RequirePredicate** — a custom closure `(claims: &JwtClaims)
-//!   -> bool` decides. Use this for fine-grained checks that
-//!   don't fit role/scope shape.
-//!
-//! When `required` is false the middleware is a no-op when claims
-//! are absent (auth was set to optional); useful for endpoints that
-//! admit anonymous traffic but limit actions when logged in.
+//! Authorization trait interfaces and abstractions.
 
-use crate::auth::JwtClaims;
-use crate::constants::HttpStatus;
-use crate::pipeline::{Middleware, Next};
-use rivex_http::{BoxFuture, RivexRequest, RivexResponse};
+
+/// Trait for authorization middleware components.
+pub trait AuthorizationMiddlewareTrait: MiddlewareTrait {
+    /// Identifies the authorization policy variant
+    /// (`require_roles`, `require_any_role`, `require_scope`, `predicate`).
+    fn authorization_kind(&self) -> &'static str;
+}
+
+use crate::auth::JWTClaims;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -34,7 +16,7 @@ pub enum AuthorizationPolicy {
     RequireRoles(Vec<String>),
     RequireAnyRole(Vec<String>),
     RequireScope(String),
-    RequirePredicate(Arc<dyn Fn(&JwtClaims) -> bool + Send + Sync>),
+    RequirePredicate(Arc<dyn Fn(&JWTClaims) -> bool + Send + Sync>),
 }
 
 impl std::fmt::Debug for AuthorizationPolicy {
@@ -47,6 +29,63 @@ impl std::fmt::Debug for AuthorizationPolicy {
         }
     }
 }
+
+/// JWT claim helpers used by the authorization policy evaluators.
+pub struct ClaimsUtil;
+
+impl ClaimsUtil {
+    /// Accept the role claim under several conventional names so we
+    /// don't force a particular IdP.
+    pub fn claim_roles(claims: &JWTClaims) -> Vec<String> {
+        let candidates: &[&str] = &["roles", "role", "groups", "permissions"];
+        for key in candidates {
+            if let Some(val) = claims.extra.get(*key) {
+                return Self::collect_string_array(val);
+            }
+        }
+        Vec::new()
+    }
+
+    /// OAuth2-style `scope` / `scp` claims: either a JSON array of
+    /// strings or a single space-delimited string.
+    pub fn claims_scope(claims: &JWTClaims) -> Option<String> {
+        for key in ["scope", "scp"] {
+            if let Some(val) = claims.extra.get(key) {
+                return match val {
+                    serde_json::Value::String(s) => Some(s.clone()),
+                    serde_json::Value::Array(arr) => Some(
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    _ => return None,
+                };
+            }
+        }
+        None
+    }
+
+    fn collect_string_array(val: &serde_json::Value) -> Vec<String> {
+        match val {
+            serde_json::Value::Array(arr) => arr
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
+            serde_json::Value::String(s) => {
+                // Some IdPs serialise a single role as a bare string.
+                vec![s.clone()]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+
+use crate::abstraction::MiddlewareTrait;
+use crate::pipeline::{Middleware, Next};
+use rivex_constant::{status_from_code, ResponseStatusCode};
+use rivex_http::{BoxFuture, Request, Response};
 
 #[derive(Clone)]
 pub struct AuthorizationConfig {
@@ -88,23 +127,23 @@ impl AuthorizationMiddleware {
         Self { config }
     }
 
-    fn forbidden(&self) -> RivexResponse {
-        let mut resp = RivexResponse::new(HttpStatus::code(HttpStatus::FORBIDDEN));
+    fn forbidden(&self) -> Response {
+        let mut resp = Response::new(status_from_code(ResponseStatusCode::FORBIDDEN));
         resp.body = self.config.forbidden_message.as_bytes().to_vec().into();
         resp
     }
 
-    fn evaluate(&self, claims: &JwtClaims) -> bool {
+    fn evaluate(&self, claims: &JWTClaims) -> bool {
         match &self.config.policy {
             AuthorizationPolicy::RequireRoles(required) => {
-                let roles = claim_roles(claims);
+                let roles = ClaimsUtil::claim_roles(claims);
                 required.iter().all(|r| roles.iter().any(|have| have == r))
             }
             AuthorizationPolicy::RequireAnyRole(required) => {
-                let roles = claim_roles(claims);
+                let roles = ClaimsUtil::claim_roles(claims);
                 required.iter().any(|r| roles.iter().any(|have| have == r))
             }
-            AuthorizationPolicy::RequireScope(scope) => claims_scope(claims)
+            AuthorizationPolicy::RequireScope(scope) => ClaimsUtil::claims_scope(claims)
                 .map(|s| s.split_whitespace().any(|tok| tok == scope))
                 .unwrap_or(false),
             AuthorizationPolicy::RequirePredicate(f) => f(claims),
@@ -112,59 +151,30 @@ impl AuthorizationMiddleware {
     }
 }
 
-fn claim_roles(claims: &JwtClaims) -> Vec<String> {
-    // Accept the role claim under several conventional names so we
-    // don't force a particular IdP.
-    let candidates: &[&str] = &["roles", "role", "groups", "permissions"];
-    for key in candidates {
-        if let Some(val) = claims.extra.get(*key) {
-            return collect_string_array(val);
-        }
+impl MiddlewareTrait for AuthorizationMiddleware {
+    fn middleware_kind(&self) -> &'static str {
+        "authorization"
     }
-    Vec::new()
 }
 
-fn claims_scope(claims: &JwtClaims) -> Option<String> {
-    // OAuth2-style `scope` / `scp` claims: either a JSON array of
-    // strings or a single space-delimited string.
-    for key in ["scope", "scp"] {
-        if let Some(val) = claims.extra.get(key) {
-            return match val {
-                serde_json::Value::String(s) => Some(s.clone()),
-                serde_json::Value::Array(arr) => Some(
-                    arr.iter()
-                        .filter_map(|v| v.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
-                _ => return None,
-            };
+impl AuthorizationMiddlewareTrait for AuthorizationMiddleware {
+    fn authorization_kind(&self) -> &'static str {
+        match &self.config.policy {
+            AuthorizationPolicy::RequireRoles(_) => "require_roles",
+            AuthorizationPolicy::RequireAnyRole(_) => "require_any_role",
+            AuthorizationPolicy::RequireScope(_) => "require_scope",
+            AuthorizationPolicy::RequirePredicate(_) => "predicate",
         }
-    }
-    None
-}
-
-fn collect_string_array(val: &serde_json::Value) -> Vec<String> {
-    match val {
-        serde_json::Value::Array(arr) => arr
-            .iter()
-            .filter_map(|v| v.as_str().map(String::from))
-            .collect(),
-        serde_json::Value::String(s) => {
-            // Some IdPs serialise a single role as a bare string.
-            vec![s.clone()]
-        }
-        _ => Vec::new(),
     }
 }
 
 impl Middleware for AuthorizationMiddleware {
     fn process<'a>(
         &'a self,
-        request: RivexRequest,
+        request: Request,
         next: Next<'a>,
-    ) -> BoxFuture<'a, RivexResponse> {
-        match request.extension::<JwtClaims>() {
+    ) -> BoxFuture<'a, Response> {
+        match request.extension::<JWTClaims>() {
             None => {
                 if self.config.required {
                     let resp = self.forbidden();
@@ -191,18 +201,20 @@ impl Middleware for AuthorizationMiddleware {
 mod tests {
     use super::*;
     use crate::pipeline::Next;
-    use rivex_http::{Bytes, Method, RivexRequest, RivexResponse, StatusCode, Uri};
+    use rivex_http::{Bytes, Method, Request, Response, StatusCode, URI};
     use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::Arc;
 
     fn endpoint(
-    ) -> impl Fn(RivexRequest) -> rivex_http::BoxFuture<'static, RivexResponse> + Send + Sync {
-        |_| Box::pin(async { RivexResponse::new(StatusCode::OK).with_body("ok") })
+    ) -> impl Fn(Request) -> rivex_http::BoxFuture<'static, Response> + Send + Sync {
+        |_| Box::pin(async { Response::new(StatusCode::OK).with_body("ok") })
     }
 
-    fn request_with_claims(claims: JwtClaims) -> RivexRequest {
-        let mut r = RivexRequest::new(
+    fn request_with_claims(claims: JWTClaims) -> Request {
+        let mut r = Request::new(
             Method::GET,
-            Uri::from_static("/x"),
+            URI::from_static("/x"),
             Default::default(),
             Bytes::new(),
         );
@@ -210,22 +222,22 @@ mod tests {
         r
     }
 
-    fn request_without_claims() -> RivexRequest {
-        RivexRequest::new(
+    fn request_without_claims() -> Request {
+        Request::new(
             Method::GET,
-            Uri::from_static("/x"),
+            URI::from_static("/x"),
             Default::default(),
             Bytes::new(),
         )
     }
 
-    fn claims_with_roles(roles: &[&str]) -> JwtClaims {
-        let mut extra = std::collections::HashMap::new();
+    fn claims_with_roles(roles: &[&str]) -> JWTClaims {
+        let mut extra = HashMap::new();
         extra.insert(
             "roles".to_string(),
             json!(roles.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
         );
-        JwtClaims::from_value(&serde_json::json!({ "roles": extra["roles"] }))
+        JWTClaims::from_value(&serde_json::json!({ "roles": extra["roles"] }))
     }
 
     #[tokio::test]
@@ -303,7 +315,7 @@ mod tests {
         ));
         let ep = endpoint();
         let next = Next::new(&[], &ep);
-        let claims = JwtClaims::from_value(&serde_json::json!({
+        let claims = JWTClaims::from_value(&serde_json::json!({
             "scope": "profile orders:read orders:write"
         }));
         let resp = mw.process(request_with_claims(claims), next).await;
@@ -317,7 +329,7 @@ mod tests {
         ));
         let ep = endpoint();
         let next = Next::new(&[], &ep);
-        let claims = JwtClaims::from_value(&serde_json::json!({
+        let claims = JWTClaims::from_value(&serde_json::json!({
             "scope": "profile orders:read"
         }));
         let resp = mw.process(request_with_claims(claims), next).await;
@@ -330,16 +342,17 @@ mod tests {
             |claims| claims.sub.as_deref() == Some("alice"),
         )));
 
-        let alice = JwtClaims::from_value(&serde_json::json!({"sub": "alice"}));
+        let alice = JWTClaims::from_value(&serde_json::json!({"sub": "alice"}));
         let ep = endpoint();
         let next = Next::new(&[], &ep);
         let resp = mw.process(request_with_claims(alice), next).await;
         assert_eq!(resp.status, StatusCode::OK);
 
-        let bob = JwtClaims::from_value(&serde_json::json!({"sub": "bob"}));
+        let bob = JWTClaims::from_value(&serde_json::json!({"sub": "bob"}));
         let ep = endpoint();
         let next = Next::new(&[], &ep);
         let resp = mw.process(request_with_claims(bob), next).await;
         assert_eq!(resp.status, StatusCode::FORBIDDEN);
     }
 }
+

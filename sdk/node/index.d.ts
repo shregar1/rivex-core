@@ -62,14 +62,14 @@ export function formatISO8601(timestamp: number): string;
 
 // HTTP utilities
 export function parseCookies(header: string): Record<string, string>;
-export function buildSetCookie(name: string, value: string, options?: SetCookieOptions): string;
+export function buildCookie(name: string, value: string, options?: CookieOptions): string;
 export function parseAccept(header: string): AcceptEntry[];
 export function bestMatch(header: string, available: string[]): string | null;
 export function formatSSEEvent(data: string, event?: string, id?: string, retry?: number): string;
 export function mimeFromPath(path: string): string;
 export function extractClientIP(headers: Record<string, string>, remoteAddr?: string): string;
 
-export interface SetCookieOptions {
+export interface CookieOptions {
   path?: string;
   maxAge?: number;
   secure?: boolean;

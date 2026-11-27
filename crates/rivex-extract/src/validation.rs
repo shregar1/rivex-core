@@ -1,6 +1,6 @@
 //! `Validate` trait and `ValidatedJson<T>` extractor.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use crate::{extract::FromRequest, rejection::Rejection};
@@ -51,7 +51,7 @@ impl<T: DeserializeOwned + Validate + Send> FromRequest for ValidatedJson<T> {
     type Rejection = Rejection;
 
     async fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         _state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         let ct = req.content_type().unwrap_or("").to_ascii_lowercase();
@@ -80,7 +80,7 @@ impl<T: DeserializeOwned + Validate + Send> FromRequest for ValidatedJson<T> {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use http::{HeaderMap, HeaderValue, Method, Uri};
+    use http::{HeaderMap, HeaderValue, Method, URI};
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -97,15 +97,15 @@ mod tests {
         }
     }
 
-    fn req(body: &str) -> RivexRequest {
+    fn req(body: &str) -> Request {
         let mut h = HeaderMap::new();
         h.insert(
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        RivexRequest::new(
+        Request::new(
             Method::POST,
-            "/".parse::<Uri>().unwrap(),
+            "/".parse::<URI>().unwrap(),
             h,
             Bytes::copy_from_slice(body.as_bytes()),
         )

@@ -16,6 +16,7 @@ impl ApplicationContentType {
     pub const SQL: &str = "application/sql";
     pub const GRAPHQL: &str = "application/graphql";
     pub const WEB_MANIFEST: &str = "application/manifest+json";
+    pub const X_WWW_FORM_URLENCODED: &str = "application/x-www-form-urlencoded";
 }
 
 impl ConstantTrait for ApplicationContentType {

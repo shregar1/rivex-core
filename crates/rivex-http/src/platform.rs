@@ -25,7 +25,7 @@
 //! let plat = Platform::detect();
 //! plat.log_summary();
 //! match plat.recommended_engine() {
-//!     Engine::IoUring  => println!("using io_uring"),
+//!     Engine::IoURIng  => println!("using io_uring"),
 //!     Engine::Async    => println!("using hyper+Tokio"),
 //!     Engine::Sync     => println!("using std::thread"),
 //! }
@@ -348,7 +348,7 @@ pub struct Tuning {
 pub enum Engine {
     /// hyper + Tokio + tokio-uring (when available). Single
     /// event loop, batched syscalls, no thread-per-connection.
-    IoUring,
+    IoURIng,
     /// hyper + Tokio (the async engine). Multi-threaded runtime,
     /// tokio reactor, supports HTTP/1, HTTP/2, streaming, WS.
     Async,
@@ -361,7 +361,7 @@ pub enum Engine {
 impl Engine {
     pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::IoUring => "io_uring",
+            Self::IoURIng => "io_uring",
             Self::Async => "async",
             Self::Sync => "sync",
         }
@@ -418,7 +418,7 @@ impl Platform {
         //   1. User override (`RIVEX_ENGINE`) wins.
         //   2. Otherwise: if `io_uring` is compiled in,
         //      the kernel is Linux ≥ 5.6, and the runtime probe
-        //      succeeded, pick `IoUring`.
+        //      succeeded, pick `IoURIng`.
         //   3. Otherwise: pick the async engine on Linux /
         //      Windows (where Tokio excels), and the sync engine
         //      on macOS / BSD where the thread-per-CPU model
@@ -433,7 +433,7 @@ impl Platform {
             // switches.
             match engine {
                 Engine::Async => ncpu.min(8).max(1),
-                Engine::IoUring => 1.max(ncpu / 4).min(4),
+                Engine::IoURIng => 1.max(ncpu / 4).min(4),
                 Engine::Sync => ncpu,
             }
         });
@@ -468,7 +468,7 @@ impl Platform {
                 // Larger buffers amortise read() syscalls under
                 // pipelined bursts; io_uring and async can use
                 // bigger buffers without per-thread overhead.
-                Engine::Async | Engine::IoUring => 128 * 1024,
+                Engine::Async | Engine::IoURIng => 128 * 1024,
                 Engine::Sync => 64 * 1024,
             });
 
@@ -487,7 +487,7 @@ impl Platform {
     /// "what would Rivex auto-pick" answer.
     pub fn recommended_engine(&self) -> Engine {
         if self.os.has_io_uring_syscalls() && self.features.io_uring_runtime {
-            return Engine::IoUring;
+            return Engine::IoURIng;
         }
         match self.os {
             Os::Linux | Os::Android | Os::Windows => Engine::Async,
@@ -504,7 +504,7 @@ impl Platform {
             match v.to_ascii_lowercase().as_str() {
                 "io_uring" | "io-uring" | "iouring" => {
                     if self.features.io_uring_runtime && self.os.has_io_uring_syscalls() {
-                        return Engine::IoUring;
+                        return Engine::IoURIng;
                     }
                     eprintln!(
                         "rivex-platform: RIVEX_ENGINE=io_uring requested but io_uring is not available; \
@@ -528,7 +528,7 @@ impl Platform {
             if v == "0" || v.eq_ignore_ascii_case("false") {
                 let r = self.recommended_engine();
                 return match r {
-                    Engine::IoUring => Engine::Async,
+                    Engine::IoURIng => Engine::Async,
                     other => other,
                 };
             }
@@ -694,7 +694,7 @@ fn probe_io_uring_runtime() -> bool {
         #[allow(deprecated)]
         const SYS_io_uring_setup: libc::c_long = 425;
         #[repr(C)]
-        struct IoUringParams {
+        struct IoURIngParams {
             sq_entries: u32,
             cq_entries: u32,
             flags: u32,
@@ -706,7 +706,7 @@ fn probe_io_uring_runtime() -> bool {
             _padding: [u64; 4],
         }
         // SAFETY: params is a POD struct the kernel initialises.
-        let mut params: IoUringParams = unsafe { mem::zeroed() };
+        let mut params: IoURIngParams = unsafe { mem::zeroed() };
         let fd: RawFd = unsafe {
             syscall(
                 SYS_io_uring_setup,

@@ -1,23 +1,23 @@
 //! `FromRequest` — the core extractor trait.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use std::sync::Arc;
 
-/// Types that can be extracted from an incoming [`RivexRequest`].
+/// Types that can be extracted from an incoming [`Request`].
 ///
 /// Implement this trait to create custom extractors.
 ///
 /// # Example
 /// ```rust,no_run
 /// use rivex_extract::{FromRequest, Rejection};
-/// use rivex_http::RivexRequest;
+/// use rivex_http::Request;
 /// use std::sync::Arc;
 ///
 /// struct RequestId(String);
 ///
 /// impl FromRequest for RequestId {
 ///     type Rejection = Rejection;
-///     async fn from_request(req: &RivexRequest, _state: &Arc<dyn std::any::Any + Send + Sync>)
+///     async fn from_request(req: &Request, _state: &Arc<dyn std::any::Any + Send + Sync>)
 ///         -> Result<Self, Self::Rejection>
 ///     {
 ///         let id = req.header("x-request-id")
@@ -36,7 +36,7 @@ pub trait FromRequest: Sized + Send {
     /// `state` is the application state registered with the server.
     /// Use `state.downcast_ref::<MyState>()` to access it.
     fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send;
 }

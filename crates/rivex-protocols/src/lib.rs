@@ -2,10 +2,10 @@
 //!
 //! Enterprise protocols & web standards adapters for Rivex:
 //! - GraphQL (`GraphQLServer`)
-//! - gRPC-Web (`GrpcWebHandler`)
-//! - MQTT over WebSocket (`MqttWsBridge`)
+//! - gRPC-Web (`GRPCWebHandler`)
+//! - MQTT over WebSocket (`MQTTWsBridge`)
 //! - Socket.IO (`SocketIoServer`)
-//! - WebRTC Signaling (`WebRtcSignaling`)
+//! - WebRTC Signaling (`WebRTCSignaling`)
 //! - WebTransport (`WebTransportServer`)
 
 pub mod graphql;
@@ -16,8 +16,8 @@ pub mod webrtc;
 pub mod webtransport;
 
 pub use graphql::{GraphQLRequest, GraphQLResponse, GraphQLServer};
-pub use grpc_web::GrpcWebHandler;
-pub use mqtt::{MqttMessage, MqttWsBridge};
+pub use grpc_web::GRPCWebHandler;
+pub use mqtt::{MQTTMessage, MQTTWsBridge};
 pub use socketio::{SocketIoPacket, SocketIoServer};
-pub use webrtc::{SignalMessage, WebRtcSignaling};
+pub use webrtc::{SignalMessage, WebRTCSignaling};
 pub use webtransport::{WebTransportDatagram, WebTransportServer};

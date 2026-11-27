@@ -6,10 +6,10 @@ pub mod websocket;
 
 pub use handler::{HandlerFn, HandlerResponse};
 pub use security::{
-    CorsConfig, CsrfConfig, HstsConfig, SecurityConfig, TrustedHostsConfig, XssConfig,
+    CORSConfig, CSRFConfig, HSTSConfig, SecurityConfig, TrustedHostsConfig, XSSConfig,
 };
 use rivex_middleware::Pipeline;
-use rivex_routing::{ConstRouter, Router};
+use rivex_extras::routing::{ConstRouter, Router};
 use bytes::Bytes;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -35,7 +35,7 @@ pub struct Server {
     /// unchanged.
     observability: Option<rivex_middleware::ObservabilityConfig>,
     /// Tier 4 JWT auth config (optional).
-    jwt_auth: Option<rivex_middleware::JwtAuthConfig>,
+    jwt_auth: Option<rivex_middleware::JWTAuthConfig>,
     /// Tier 5 native middleware — each is independent. `None`
     /// means the middleware is not installed; the per-request
     /// path is unchanged from the pre-Tier-5 default. Stores the
@@ -43,7 +43,6 @@ pub struct Server {
     /// path can move it into the pipeline without cloning a
     /// ``Box<dyn Fn>`` predicate for ``AuthorizationMiddleware``.
     security_headers: Option<rivex_middleware::SecurityHeadersMiddleware>,
-    request_context: Option<rivex_middleware::RequestContextMiddleware>,
     request_timeout: Option<rivex_middleware::RequestTimeoutMiddleware>,
     request_validation: Option<rivex_middleware::RequestValidationMiddleware>,
     audit_logger: Option<rivex_middleware::AuditLoggerMiddleware>,
@@ -85,7 +84,6 @@ impl Server {
             observability: None,
             jwt_auth: None,
             security_headers: None,
-            request_context: None,
             request_timeout: None,
             request_validation: None,
             audit_logger: None,
@@ -105,7 +103,6 @@ impl Server {
             observability: None,
             jwt_auth: None,
             security_headers: None,
-            request_context: None,
             request_timeout: None,
             request_validation: None,
             audit_logger: None,
@@ -140,10 +137,10 @@ impl Server {
         // the health-check / prometheus middleware at request
         // time, but the state is ready before run() starts.
         if config.metrics_path.is_some() {
-            rivex_middleware::init_metrics_registry();
+            rivex_middleware::MetricsUtil::init();
         }
         if config.json_logging {
-            rivex_middleware::init_tracing_subscriber();
+            rivex_middleware::TracingUtil::init();
         }
         self.observability = Some(config);
         self
@@ -153,8 +150,8 @@ impl Server {
     /// checked for a valid `Authorization: Bearer <token>` header.
     /// Invalid / missing tokens receive a 401 response. Valid
     /// tokens have their decoded claims stored in request
-    /// extensions (`.extension::<JwtClaims>()`).
-    pub fn with_jwt_auth(mut self, config: rivex_middleware::JwtAuthConfig) -> Self {
+    /// extensions (`.extension::<JWTClaims>()`).
+    pub fn with_jwt_auth(mut self, config: rivex_middleware::JWTAuthConfig) -> Self {
         self.jwt_auth = Some(config);
         self
     }
@@ -177,18 +174,6 @@ impl Server {
         middleware: rivex_middleware::SecurityHeadersMiddleware,
     ) -> Self {
         self.security_headers = Some(middleware);
-        self
-    }
-
-    /// Install the request-context middleware (request id /
-    /// tenant id / started_at extension). Build with
-    /// ``RequestContextMiddleware::new()`` or
-    /// ``RequestContextMiddleware::with_headers(name, name)``.
-    pub fn with_request_context(
-        mut self,
-        middleware: rivex_middleware::RequestContextMiddleware,
-    ) -> Self {
-        self.request_context = Some(middleware);
         self
     }
 
@@ -225,7 +210,7 @@ impl Server {
     }
 
     /// Install the authorization middleware. Reads the
-    /// ``JwtClaims`` extension installed by JWT auth and rejects
+    /// ``JWTClaims`` extension installed by JWT auth and rejects
     /// requests whose claims do not satisfy the policy. Build
     /// with ``AuthorizationMiddleware::with_config(cfg)`` (the
     /// predicate variant inside ``AuthorizationConfig`` is moved
@@ -263,7 +248,7 @@ impl Server {
         method: &str,
         path: &str,
         handler: HandlerFn,
-    ) -> Result<(), rivex_routing::InsertError> {
+    ) -> Result<(), rivex_extras::routing::InsertError> {
         self.router.insert(method, path, handler)
     }
 
@@ -275,8 +260,8 @@ impl Server {
         &mut self,
         method: &str,
         path: &str,
-        response: rivex_http::RivexResponse,
-    ) -> Result<(), rivex_routing::ConstInsertError> {
+        response: rivex_http::Response,
+    ) -> Result<(), rivex_extras::routing::ConstInsertError> {
         self.const_router.insert(method, path, response)
     }
 
@@ -301,7 +286,7 @@ impl Server {
         let addr = format!("{}:{}", self.config.host, self.config.port);
         let mut pipeline = self.pipeline;
         // Auto-wire Tier 1 security middlewares (TrustedHosts,
-        // Cors, Csrf, BodyLimit, XssEscaping, Hsts) into the
+        // CORS, CSRF, BodyLimit, XSSEscaping, HSTS) into the
         // pipeline when the user installed a security config. The
         // order matters: cheapest reject checks first.
         if let Some(sec) = &self.security {
@@ -316,18 +301,37 @@ impl Server {
             if let Some(cors) = &sec.cors {
                 pipeline.add_at(
                     if sec.trusted_hosts.is_some() { 1 } else { 0 },
-                    rivex_middleware::CorsSecurityMiddleware::new(
-                        cors.allow_origins.clone(),
-                        cors.allow_methods.clone(),
-                        cors.max_age,
-                    )
-                    .headers(cors.allow_headers.clone())
-                    .expose(cors.expose_headers.clone())
-                    .credentials(cors.allow_credentials),
+                    rivex_middleware::CORSMiddleware::permissive()
+                        .origins(
+                            &cors.allow_origins
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>(),
+                        )
+                        .methods(
+                            &cors.allow_methods
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>(),
+                        )
+                        .headers(
+                            &cors.allow_headers
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>(),
+                        )
+                        .expose(
+                            &cors.expose_headers
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>(),
+                        )
+                        .credentials(cors.allow_credentials)
+                        .max_age(cors.max_age),
                 );
             }
             if let Some(csrf) = &sec.csrf {
-                pipeline.add(rivex_middleware::CsrfMiddleware::new(
+                pipeline.add(rivex_middleware::CSRFMiddleware::new(
                     csrf.cookie_name.clone(),
                     csrf.header_name.clone(),
                 )
@@ -339,11 +343,11 @@ impl Server {
             }
             if let Some(xss) = &sec.xss {
                 if xss.auto_escape_html {
-                    pipeline.add(rivex_middleware::XssEscapingMiddleware::new());
+                    pipeline.add(rivex_middleware::XSSEscapingMiddleware::new());
                 }
             }
             if let Some(hsts) = &sec.hsts {
-                pipeline.add(rivex_middleware::HstsMiddleware::new(
+                pipeline.add(rivex_middleware::HSTSMiddleware::new(
                     hsts.max_age,
                     hsts.include_subdomains,
                     hsts.preload,
@@ -377,7 +381,7 @@ impl Server {
                 // even when user code panics or hangs.
                 let live_body =
                     Bytes::from_static(b"{\"status\":\"ok\"}");
-                let mut live_resp = rivex_http::RivexResponse::new(
+                let mut live_resp = rivex_http::Response::new(
                     rivex_http::StatusCode::OK,
                 );
                 live_resp.body = live_body;
@@ -389,7 +393,7 @@ impl Server {
 
                 let ready_body =
                     Bytes::from_static(b"{\"status\":\"ok\"}");
-                let mut ready_resp = rivex_http::RivexResponse::new(
+                let mut ready_resp = rivex_http::Response::new(
                     rivex_http::StatusCode::OK,
                 );
                 ready_resp.body = ready_body;
@@ -402,8 +406,8 @@ impl Server {
         }
         // Auto-wire Tier 4 JWT auth.
         if let Some(jwt) = &self.jwt_auth {
-            pipeline.add(rivex_middleware::JwtAuthMiddleware::new(
-                rivex_middleware::JwtAuthConfig {
+            pipeline.add(rivex_middleware::JWTAuthMiddleware::new(
+                rivex_middleware::JWTAuthConfig {
                     secret: jwt.secret.clone(),
                     algorithm: jwt.algorithm.clone(),
                     issuer: jwt.issuer.clone(),
@@ -419,7 +423,7 @@ impl Server {
         // body / type validation, then the audit tap (so it
         // sees the final status after every other middleware
         // has had a say), then authorization at the very end
-        // (it depends on JwtClaims the JWT step installed).
+        // (it depends on JWTClaims the JWT step installed).
         //
         // The middleware objects on self are owned (not clones of
         // Config) so each ``pipeline.add`` moves the value out of
@@ -427,9 +431,6 @@ impl Server {
         // section so the take+move compiles cleanly without
         // fighting the borrow checker.
         if let Some(mw) = self.security_headers.take() {
-            pipeline.add_arc(Arc::new(mw));
-        }
-        if let Some(mw) = self.request_context.take() {
             pipeline.add_arc(Arc::new(mw));
         }
         if let Some(mw) = self.request_validation.take() {
@@ -506,7 +507,7 @@ mod tests {
     fn dummy_handler() -> HandlerFn {
         Arc::new(|_req| {
             Box::pin(async {
-                HandlerResponse::Full(rivex_http::RivexResponse::new(rivex_http::StatusCode::OK))
+                HandlerResponse::Full(rivex_http::Response::new(rivex_http::StatusCode::OK))
             })
         })
     }

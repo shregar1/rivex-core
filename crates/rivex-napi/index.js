@@ -116,7 +116,7 @@ switch (platform) {
         nativeBinding = require('rivex-native-darwin-universal')
       }
       break
-    } catch {}
+    } catch { }
     switch (arch) {
       case 'x64':
         localFileExisted = existsSync(join(__dirname, 'rivex-native.darwin-x64.node'))
@@ -310,12 +310,12 @@ if (!nativeBinding) {
   throw new Error(`Failed to load native binding`)
 }
 
-const { RivexServer, version, parseCookies, buildSetCookie, mimeFromPath, readStaticFile, resolveStaticPath, validateNumber, validateString, wsEncodeText, wsEncodeBinary, wsEncodeClose, wsDecodeFrame, renderDocsHtml, renderRedocHtml, renderHealthHtml, matchPath, extractTypeConstraints, validatePathParams, jwtEncode, jwtDecode, sessionSign, sessionVerify, csrfGenerateToken, hmacCompare, md5Hex, parseAccept, bestMatch, parseQueryString, parseBearerToken, parseBasicAuth, extractClientIp, formatSseEvent } = nativeBinding
+const { RivexServer, version, parseCookies, buildCookie, mimeFromPath, readStaticFile, resolveStaticPath, validateNumber, validateString, wsEncodeText, wsEncodeBinary, wsEncodeClose, wsDecodeFrame, renderDocsHtml, renderRedocHtml, renderHealthHtml, matchPath, extractTypeConstraints, validatePathParams, jwtEncode, jwtDecode, sessionSign, sessionVerify, csrfGenerateToken, hmacCompare, md5Hex, parseAccept, bestMatch, parseQueryString, parseBearerToken, parseBasicAuth, extractClientIp, formatSSEEvent } = nativeBinding
 
 module.exports.RivexServer = RivexServer
 module.exports.version = version
 module.exports.parseCookies = parseCookies
-module.exports.buildSetCookie = buildSetCookie
+module.exports.buildCookie = buildCookie
 module.exports.mimeFromPath = mimeFromPath
 module.exports.readStaticFile = readStaticFile
 module.exports.resolveStaticPath = resolveStaticPath
@@ -344,4 +344,4 @@ module.exports.parseQueryString = parseQueryString
 module.exports.parseBearerToken = parseBearerToken
 module.exports.parseBasicAuth = parseBasicAuth
 module.exports.extractClientIp = extractClientIp
-module.exports.formatSseEvent = formatSseEvent
+module.exports.formatSSEEvent = formatSSEEvent

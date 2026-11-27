@@ -6,15 +6,15 @@ use std::sync::Arc;
 use bytes::Bytes;
 use crossbeam_channel as cb;
 use rivex_http::{
-    HeaderMap, HeaderName, HeaderValue, Method, RivexRequest, RivexResponse, StatusCode, Uri,
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, URI,
 };
-use rivex_routing::{ConstRouter, Router};
+use rivex_extras::routing::{ConstRouter, Router};
 
 use crate::handler::HandlerResponse;
 use crate::security::SecurityConfig;
 use rivex_middleware::ObservabilityConfig;
 
-pub type SyncHandlerFn = Arc<dyn Fn(RivexRequest) -> HandlerResponse + Send + Sync>;
+pub type SyncHandlerFn = Arc<dyn Fn(Request) -> HandlerResponse + Send + Sync>;
 
 pub struct SyncServerState {
     pub router: Router<SyncHandlerFn>,
@@ -219,7 +219,7 @@ impl SyncServerState {
         if let Some(obs) = &self.observability {
             if let Some(mp) = &obs.metrics_path {
                 if method == Method::GET && path == mp {
-                    let body = rivex_middleware::render_prometheus();
+                    let body = rivex_middleware::MetricsUtil::render();
                     let mut buf: Vec<u8> = Vec::with_capacity(256 + body.len());
                     buf.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
                     buf.extend_from_slice(b"content-type: text/plain; version=0.0.4\r\n");
@@ -319,7 +319,7 @@ impl SyncServerState {
             }
         }
 
-        let uri: Uri = raw_path.parse().unwrap_or_else(|_| Uri::from_static("/"));
+        let uri: URI = raw_path.parse().unwrap_or_else(|_| URI::from_static("/"));
         let mut header_map = HeaderMap::new();
         for h in req.headers.iter() {
             if h.name.is_empty() {
@@ -333,7 +333,7 @@ impl SyncServerState {
             }
         }
 
-        let request = RivexRequest::new(method, uri, header_map, Bytes::from(body_buf))
+        let request = Request::new(method, uri, header_map, Bytes::from(body_buf))
             .with_remote_addr(remote_addr);
 
         let mut response = match self.router.resolve(method_str, path) {
@@ -351,7 +351,7 @@ impl SyncServerState {
                         // implementation would handle the stream
                         // incrementally via the caller's
                         // writev/event loop.
-                        RivexResponse::error(
+                        Response::error(
                             StatusCode::INTERNAL_SERVER_ERROR,
                             "Streaming responses not supported in process_request",
                         )
@@ -361,9 +361,9 @@ impl SyncServerState {
             None => {
                 let methods = self.router.methods_for_path(path);
                 if !methods.is_empty() {
-                    RivexResponse::error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
+                    Response::error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
                 } else {
-                    RivexResponse::error(StatusCode::NOT_FOUND, "Not Found")
+                    Response::error(StatusCode::NOT_FOUND, "Not Found")
                 }
             }
         };
@@ -413,14 +413,14 @@ fn build_error_response(status: u16, message: &str, date_header: &[u8]) -> Vec<u
     out
 }
 
-/// Encode a `RivexResponse` to wire bytes using the same
+/// Encode a `Response` to wire bytes using the same
 /// vectored format as the thread-based server. Returns a single
 /// `Vec<u8>` for the io_uring path (the thread path uses
 /// `write_vectored_all` directly, but for the io_uring path we
 /// need a single contiguous buffer so the `Send` SQE can
 /// reference it).
 fn encode_response_vectored(
-    response: &RivexResponse,
+    response: &Response,
     date_header: &[u8],
     keep_alive: bool,
 ) -> Vec<u8> {
@@ -492,7 +492,7 @@ pub fn serve_sync(
     // it via `RIVEX_IO_URING=0` or `RIVEX_ENGINE=sync|async`.
     #[cfg(all(feature = "rivex-io-uring", target_os = "linux"))]
     {
-        if tuning.engine == rivex_http::platform::Engine::IoUring {
+        if tuning.engine == rivex_http::platform::Engine::IoURIng {
             eprintln!(
                 "  Rivex sync server (io_uring auto-detected, kernel {}.{}.{}) listening on {}",
                 plat.kernel_version
@@ -673,7 +673,11 @@ fn serve_sync_single(
     let tuning = plat.tuning();
     let s2 = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     s2.set_reuse_address(true)?;
-    s2.set_reuse_port(true)?;
+    // Single-listener sync path: keep ``SO_REUSEADDR`` for quick
+    // TIME_WAIT recovery but do NOT set ``SO_REUSEPORT``. With
+    // ``SO_REUSEPORT`` a second Rivex process would silently bind
+    // the same port and steal traffic from the running instance —
+    // exactly the dev-loop footgun we want to avoid.
     s2.set_nonblocking(true)?;
     s2.bind(&sock_addr.into())?;
     s2.listen(tuning.backlog as libc::c_int)?;
@@ -1207,7 +1211,7 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
     if let Some(obs) = &state.observability {
         if let Some(mp) = &obs.metrics_path {
             if method == "GET" && path == mp {
-                let body = rivex_middleware::render_prometheus();
+                let body = rivex_middleware::MetricsUtil::render();
                 let mut buf: Vec<u8> = Vec::with_capacity(256 + body.len());
                 buf.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
                 buf.extend_from_slice(b"content-type: text/plain; version=0.0.4\r\n");
@@ -1350,7 +1354,7 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
         }
     }
 
-    let uri: Uri = raw_path.parse().unwrap_or_else(|_| Uri::from_static("/"));
+    let uri: URI = raw_path.parse().unwrap_or_else(|_| URI::from_static("/"));
     let mut header_map = HeaderMap::new();
     for h in req.headers.iter() {
         if h.name.is_empty() {
@@ -1364,7 +1368,7 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
         }
     }
 
-    let request = RivexRequest::new(method, uri, header_map, Bytes::from(body_buf))
+    let request = Request::new(method, uri, header_map, Bytes::from(body_buf))
         .with_remote_addr(remote_addr);
 
     let mut response = match state.router.resolve(method_str, path) {
@@ -1391,9 +1395,9 @@ fn handle_connection(mut stream: TcpStream, remote_addr: SocketAddr, state: &Syn
         None => {
             let methods = state.router.methods_for_path(path);
             if !methods.is_empty() {
-                RivexResponse::error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
+                Response::error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
             } else {
-                RivexResponse::error(StatusCode::NOT_FOUND, "Not Found")
+                Response::error(StatusCode::NOT_FOUND, "Not Found")
             }
         }
     };
@@ -1507,7 +1511,7 @@ fn host_allowed(host: &str, allowed: &[String]) -> bool {
 /// Build a `Strict-Transport-Security: max-age=N; includeSubDomains; preload`
 /// header line. Cheap to do at the byte level (no alloc beyond the
 /// header string).
-fn hsts_header(hsts: &crate::security::HstsConfig) -> String {
+fn hsts_header(hsts: &crate::security::HSTSConfig) -> String {
     let mut s = format!("max-age={}", hsts.max_age);
     if hsts.include_subdomains {
         s.push_str("; includeSubDomains");
@@ -1528,7 +1532,7 @@ fn hsts_header(hsts: &crate::security::HstsConfig) -> String {
 /// `[idx..]` start with `\r\n\r\n` (the end-of-headers separator followed
 /// by the body). The function inserts the CORS header lines immediately
 /// before the `\r\n\r\n` so the wire format stays correct.
-fn append_cors(buf: &[u8], cors: &crate::security::CorsConfig) -> Vec<u8> {
+fn append_cors(buf: &[u8], cors: &crate::security::CORSConfig) -> Vec<u8> {
     let mut out = Vec::with_capacity(buf.len() + 256);
     let sep = find_header_end(buf).unwrap_or(buf.len());
     // `buf[..sep + 2]` keeps the trailing `\r\n` that ends the last
@@ -1556,7 +1560,7 @@ fn append_cors(buf: &[u8], cors: &crate::security::CorsConfig) -> Vec<u8> {
 }
 
 /// Append HSTS header. Same pattern as `append_cors`.
-fn append_hsts(buf: &[u8], hsts: &crate::security::HstsConfig) -> Vec<u8> {
+fn append_hsts(buf: &[u8], hsts: &crate::security::HSTSConfig) -> Vec<u8> {
     let mut out = Vec::with_capacity(buf.len() + 64);
     if let Some(sep) = find_header_end(buf) {
         out.extend_from_slice(&buf[..sep + 2]);
@@ -1863,7 +1867,7 @@ fn write_vectored_all(stream: &mut TcpStream, slices: &[IoSlice<'_>]) -> io::Res
 /// are written with two writev calls.
 fn write_response_vectored(
     stream: &mut TcpStream,
-    response: &RivexResponse,
+    response: &Response,
     date_header: &[u8],
     keep_alive: bool,
 ) {
@@ -1971,7 +1975,7 @@ fn write_response_vectored(
 /// the 1 KB stack buffer. Same semantics, just allocates a Vec.
 fn write_response_heap_fallback(
     stream: &mut TcpStream,
-    response: &RivexResponse,
+    response: &Response,
     date_header: &[u8],
     keep_alive: bool,
 ) {
@@ -2145,7 +2149,7 @@ mod tests {
             .insert(
                 "GET",
                 "/ping",
-                rivex_http::RivexResponse::new(rivex_http::StatusCode::OK),
+                rivex_http::Response::new(rivex_http::StatusCode::OK),
             )
             .unwrap();
         let (resp, keep_alive) = state.process_request(
@@ -2170,7 +2174,7 @@ mod tests {
 
     #[test]
     fn test_process_request_dynamic_route() {
-        use rivex_http::{HeaderMap, HeaderValue, RivexResponse, StatusCode};
+        use rivex_http::{HeaderMap, HeaderValue, Response, StatusCode};
         let mut router: Router<SyncHandlerFn> = Router::new();
         router
             .insert(
@@ -2183,7 +2187,7 @@ mod tests {
                         .cloned()
                         .unwrap_or_default();
                     let body = format!(r#"{{"id":"{}"}}"#, id);
-                    let mut resp = RivexResponse::new(StatusCode::OK);
+                    let mut resp = Response::new(StatusCode::OK);
                     resp.headers.insert(
                         http::header::CONTENT_TYPE,
                         HeaderValue::from_static("application/json"),
@@ -2212,14 +2216,14 @@ mod tests {
 
     #[test]
     fn test_process_request_method_not_allowed() {
-        use rivex_http::{HeaderValue, RivexResponse, StatusCode};
+        use rivex_http::{HeaderValue, Response, StatusCode};
         let mut router: Router<SyncHandlerFn> = Router::new();
         router
             .insert(
                 "GET",
                 "/x",
                 Arc::new(|_| {
-                    let mut resp = RivexResponse::new(StatusCode::OK);
+                    let mut resp = Response::new(StatusCode::OK);
                     resp.headers.insert(
                         http::header::CONTENT_TYPE,
                         HeaderValue::from_static("text/plain"),
@@ -2257,7 +2261,7 @@ mod tests {
             .insert(
                 "GET",
                 "/x",
-                rivex_http::RivexResponse::new(rivex_http::StatusCode::OK),
+                rivex_http::Response::new(rivex_http::StatusCode::OK),
             )
             .unwrap();
         let (resp, _ka) = state.process_request(
@@ -2272,7 +2276,7 @@ mod tests {
 // B2: io_uring entry point
 //
 // On Linux, when the `rivex-io-uring` feature is enabled AND
-// the platform auto-detect picks `Engine::IoUring`, `serve_sync`
+// the platform auto-detect picks `Engine::IoURIng`, `serve_sync`
 // dispatches here. The auto-detect happens in `serve_sync`; this
 // function assumes the caller already chose io_uring. Users can
 // force-disable via `RIVEX_IO_URING=0` or `RIVEX_ENGINE=sync`.
@@ -2296,7 +2300,11 @@ fn serve_sync_io_uring(
     };
     let s2 = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     s2.set_reuse_address(true)?;
-    s2.set_reuse_port(true)?;
+    // io_uring auto-detected single-listener path: exclusive
+    // bind so a duplicate instance fails fast with EADDRINUSE.
+    // Only the multi-worker path keeps ``SO_REUSEPORT`` (the
+    // kernel needs it to load-balance across worker listeners
+    // that share the same address inside one process).
     s2.set_nonblocking(false)?;
     // Backlog + SO_SNDBUF from platform auto-detect.
     s2.bind(&sock_addr.into())?;
@@ -2319,7 +2327,7 @@ fn serve_sync_io_uring(
     // event loop; the `state` is passed through a closure
     // that calls `state.process_request`. The closure must be
     // `Send + Sync + 'static` so it can live inside the loop.
-    rivex_plugins::io_uring_loop::serve_sync_io_uring(
+    rivex_extras::plugins::io_uring_loop::serve_sync_io_uring(
         listener,
         move |req_bytes, remote_addr| state.process_request(req_bytes, remote_addr),
     )

@@ -1,20 +1,20 @@
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use rivex_openapi::builder::{simple_operation, OpenApiBuilder};
-use rivex_openapi::spec::{Operation, ResponseSpec};
+use rivex_extras::openapi::builder::{simple_operation, OpenAPIBuilder};
+use rivex_extras::openapi::spec::{Operation, ResponseSpec};
 
-#[pyclass(name = "OpenApiBuilder")]
-struct PyOpenApiBuilder {
-    inner: Option<OpenApiBuilder>,
+#[pyclass(name = "OpenAPIBuilder")]
+struct PyOpenAPIBuilder {
+    inner: Option<OpenAPIBuilder>,
 }
 
 #[pymethods]
-impl PyOpenApiBuilder {
+impl PyOpenAPIBuilder {
     #[new]
     #[pyo3(signature = (title, version))]
     fn new(title: &str, version: &str) -> Self {
         Self {
-            inner: Some(OpenApiBuilder::new(title, version)),
+            inner: Some(OpenAPIBuilder::new(title, version)),
         }
     }
 
@@ -152,7 +152,7 @@ fn openapi_schema_array(py: Python<'_>, items: &Bound<'_, PyDict>) -> PyResult<P
     let items_json = crate::json::dumps(py, items.as_any())?;
     let items_val: serde_json::Value = serde_json::from_slice(&items_json)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-    let schema = rivex_openapi::schema::array_schema(items_val);
+    let schema = rivex_extras::openapi::schema::array_schema(items_val);
     let out = serde_json::to_vec(&schema)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     crate::json::loads(py, &out)
@@ -181,7 +181,7 @@ fn openapi_schema_object<'py>(
         .as_deref()
         .map(|r| r.iter().map(|s| s.as_str()).collect())
         .unwrap_or_default();
-    let schema = rivex_openapi::schema::object_schema(prop_refs, required_refs);
+    let schema = rivex_extras::openapi::schema::object_schema(prop_refs, required_refs);
     let out = serde_json::to_vec(&schema)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     crate::json::loads(py, &out)
@@ -189,14 +189,14 @@ fn openapi_schema_object<'py>(
 
 #[pyfunction]
 fn openapi_schema_ref(py: Python<'_>, ref_path: &str) -> PyResult<PyObject> {
-    let schema = rivex_openapi::schema::ref_schema(ref_path);
+    let schema = rivex_extras::openapi::schema::ref_schema(ref_path);
     let out = serde_json::to_vec(&schema)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     crate::json::loads(py, &out)
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyOpenApiBuilder>()?;
+    m.add_class::<PyOpenAPIBuilder>()?;
     m.add_function(wrap_pyfunction!(openapi_simple_operation, m)?)?;
     m.add_function(wrap_pyfunction!(openapi_schema_string, m)?)?;
     m.add_function(wrap_pyfunction!(openapi_schema_integer, m)?)?;

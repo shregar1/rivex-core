@@ -1,6 +1,6 @@
 //! Raw body bytes extractor.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use std::sync::Arc;
 use crate::{extract::FromRequest, rejection::Rejection};
 
@@ -25,7 +25,7 @@ impl FromRequest for RawBody {
     type Rejection = Rejection;
 
     async fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         _state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         Ok(RawBody(req.body.clone()))

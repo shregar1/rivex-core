@@ -7,7 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rivex-constant = { workspace = true }
 rivex-http = { workspace = true }
+rivex-utility = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 flate2 = { workspace = true }
@@ -22,6 +24,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 aes-gcm = "0.10"
 getrandom = { workspace = true }
+base64ct = { workspace = true }
+ipnet = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }

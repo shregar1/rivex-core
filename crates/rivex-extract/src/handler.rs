@@ -1,6 +1,6 @@
 //! Handler trait and variadic generic implementations.
 
-use rivex_http::{RivexRequest, RivexResponse};
+use rivex_http::{Request, Response};
 use rivex_server::{HandlerFn, HandlerResponse};
 use std::future::Future;
 use std::pin::Pin;
@@ -16,9 +16,9 @@ pub type ErasedHandler = HandlerFn;
 pub trait Handler<Args>: Clone + Send + Sync + 'static {
     fn call(
         &self,
-        req: RivexRequest,
+        req: Request,
         state: Arc<dyn std::any::Any + Send + Sync>,
-    ) -> Pin<Box<dyn Future<Output = RivexResponse> + Send>>;
+    ) -> Pin<Box<dyn Future<Output = Response> + Send>>;
 }
 
 /// Helper trait to bridge `Handler` into `rivex-server`'s `HandlerFn`.
@@ -31,7 +31,7 @@ where
     H: Handler<Args>,
 {
     fn into_handler_fn(self, state: Arc<dyn std::any::Any + Send + Sync>) -> HandlerFn {
-        Arc::new(move |req: RivexRequest| {
+        Arc::new(move |req: Request| {
             let h = self.clone();
             let st = state.clone();
             Box::pin(async move {
@@ -51,9 +51,9 @@ where
 {
     fn call(
         &self,
-        _req: RivexRequest,
+        _req: Request,
         _state: Arc<dyn std::any::Any + Send + Sync>,
-    ) -> Pin<Box<dyn Future<Output = RivexResponse> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Response> + Send>> {
         let fut = (self)();
         Box::pin(async move { fut.await.into_response() })
     }
@@ -69,9 +69,9 @@ where
 {
     fn call(
         &self,
-        req: RivexRequest,
+        req: Request,
         state: Arc<dyn std::any::Any + Send + Sync>,
-    ) -> Pin<Box<dyn Future<Output = RivexResponse> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Response> + Send>> {
         let f = self.clone();
         Box::pin(async move {
             let a1 = match A1::from_request(&req, &state).await {
@@ -94,9 +94,9 @@ where
 {
     fn call(
         &self,
-        req: RivexRequest,
+        req: Request,
         state: Arc<dyn std::any::Any + Send + Sync>,
-    ) -> Pin<Box<dyn Future<Output = RivexResponse> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Response> + Send>> {
         let f = self.clone();
         Box::pin(async move {
             let a1 = match A1::from_request(&req, &state).await {
@@ -124,9 +124,9 @@ where
 {
     fn call(
         &self,
-        req: RivexRequest,
+        req: Request,
         state: Arc<dyn std::any::Any + Send + Sync>,
-    ) -> Pin<Box<dyn Future<Output = RivexResponse> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Response> + Send>> {
         let f = self.clone();
         Box::pin(async move {
             let a1 = match A1::from_request(&req, &state).await { Ok(v) => v, Err(r) => return r.into_response() };

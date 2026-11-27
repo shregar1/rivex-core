@@ -1,0 +1,12 @@
+[package]
+name = "rivex-scripts"
+description = "Static CSS / JS / HTML assets (docs, redoc, health, favicon) for the Rivex embedded UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

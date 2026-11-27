@@ -11,7 +11,7 @@ path = "smoke_test.rs"
 [dependencies]
 rivex-server = { path = "../../crates/rivex-server" }
 rivex-http = { path = "../../crates/rivex-http" }
-rivex-routing = { path = "../../crates/rivex-routing" }
+rivex-extras = { path = "../../crates/rivex-extras" }
 rivex-middleware = { path = "../../crates/rivex-middleware" }
 bytes = "1"
 http = "1"

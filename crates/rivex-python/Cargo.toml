@@ -11,13 +11,13 @@ name = "rivex_core"
 crate-type = ["cdylib"]
 
 [dependencies]
+rivex-constant = { workspace = true }
 rivex-http = { workspace = true }
-rivex-routing = { workspace = true }
+rivex-utility = { workspace = true }
+rivex-extras = { workspace = true }
 rivex-middleware = { workspace = true }
 rivex-server = { workspace = true }
 rivex-ws = { workspace = true }
-rivex-asyncapi = { workspace = true }
-rivex-openapi = { workspace = true }
 pyo3 = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }

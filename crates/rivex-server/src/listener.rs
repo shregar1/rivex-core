@@ -7,7 +7,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::Builder;
-use rivex_http::{Method, RivexResponse};
+use rivex_http::{Method, Response};
 use rivex_ws::WebSocketUpgrade;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -48,19 +48,16 @@ pub(crate) async fn serve(
         Some(socket2::Protocol::TCP),
     )?;
     socket.set_reuse_address(true)?;
-    #[cfg(unix)]
-    if plat.features.so_reuseport_defined {
-        unsafe {
-            let value: libc::c_int = 1;
-            libc::setsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_REUSEPORT,
-                &value as *const _ as *const libc::c_void,
-                std::mem::size_of_val(&value) as libc::socklen_t,
-            );
-        }
-    }
+    // NOTE: `SO_REUSEPORT` is intentionally NOT set on the async
+    // single-listener path. Setting it would let a second Rivex
+    // process bind the same port and have the kernel load-balance
+    // between them — silent port collisions during ``rivex dev``
+    // restarts. Single-process mode wants exclusive bind so a
+    // second instance fails fast with ``EADDRINUSE``.
+    //
+    // ``SO_REUSEADDR`` is still set above so a freshly-restarted
+    // process can reclaim a port that's in ``TIME_WAIT`` from the
+    // previous shutdown.
     socket.set_nonblocking(true)?;
     socket.bind(&socket_addr.into())?;
     socket.listen(tuning.backlog as libc::c_int)?;
@@ -303,7 +300,7 @@ pub(crate) async fn serve(
                             // static list of common verbs, then probe the
                             // const-router with the URI path. On a hit
                             // we return a `ConstBody` that emits the
-                            // pre-built body bytes — no RivexResponse
+                            // pre-built body bytes — no Response
                             // allocation, no header copy. The
                             // Content-Length is taken from the body's
                             // `size_hint`, which hyper trusts.
@@ -387,7 +384,7 @@ pub(crate) async fn serve(
                                         handler(ox_request).await
                                     } else {
                                         let h = handler.clone();
-                                        let wrapper = move |req: rivex_http::RivexRequest| -> rivex_http::BoxFuture<'static, RivexResponse> {
+                                        let wrapper = move |req: rivex_http::Request| -> rivex_http::BoxFuture<'static, Response> {
                                             let h = h.clone();
                                             Box::pin(async move { h(req).await.into_full() })
                                         };
@@ -403,9 +400,9 @@ pub(crate) async fn serve(
                                     // metrics) intercept requests that have
                                     // no user-registered route.
                                     if !state.pipeline.is_empty() {
-                                        let noop = move |_req: rivex_http::RivexRequest| -> rivex_http::BoxFuture<'static, rivex_http::RivexResponse> {
+                                        let noop = move |_req: rivex_http::Request| -> rivex_http::BoxFuture<'static, rivex_http::Response> {
                                             Box::pin(async {
-                                                RivexResponse::error(
+                                                Response::error(
                                                     rivex_http::StatusCode::NOT_FOUND,
                                                     "Not Found",
                                                 )
@@ -419,7 +416,7 @@ pub(crate) async fn serve(
                                         if resp.status == rivex_http::StatusCode::NOT_FOUND {
                                             let methods = state.router.methods_for_path(&path);
                                             if !methods.is_empty() {
-                                                HandlerResponse::Full(RivexResponse::error(
+                                                HandlerResponse::Full(Response::error(
                                                     rivex_http::StatusCode::METHOD_NOT_ALLOWED,
                                                     "Method Not Allowed",
                                                 ))
@@ -432,12 +429,12 @@ pub(crate) async fn serve(
                                     } else {
                                         let methods = state.router.methods_for_path(&path);
                                         if !methods.is_empty() {
-                                            HandlerResponse::Full(RivexResponse::error(
+                                            HandlerResponse::Full(Response::error(
                                                 rivex_http::StatusCode::METHOD_NOT_ALLOWED,
                                                 "Method Not Allowed",
                                             ))
                                         } else {
-                                            HandlerResponse::Full(RivexResponse::error(
+                                            HandlerResponse::Full(Response::error(
                                                 rivex_http::StatusCode::NOT_FOUND,
                                                 "Not Found",
                                             ))

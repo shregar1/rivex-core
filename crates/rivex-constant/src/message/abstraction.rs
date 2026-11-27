@@ -1,6 +1,6 @@
 //! Message-specific constant trait interfaces and abstractions.
 
-use crate::http::abstraction::HTTPConstantTrait;
+use crate::protocol::http::abstraction::HTTPConstantTrait;
 
 /// Trait for error-message constants.
 ///

@@ -1,4 +1,5 @@
 use super::abstraction::ConstantTrait;
+use super::protocol::http::version::HTTPVersion;
 
 pub struct Version;
 
@@ -13,8 +14,8 @@ impl Version {
 
     pub const RUST_VERSION_MIN: &str = "1.75";
 
-    pub const SUPPORTED_HTTP_VERSIONS: &[&str] = &["HTTP/1.1"];
-    pub const DEFAULT_HTTP_VERSION: &str = "HTTP/1.1";
+    pub const SUPPORTED_HTTP_VERSIONS: &[&str] = &[HTTPVersion::HTTP_1_1];
+    pub const DEFAULT_HTTP_VERSION: &str = HTTPVersion::HTTP_1_1;
 
     pub const SUPPORTED_PROTOCOLS: &[&str] = &["http", "ws", "wss"];
 }

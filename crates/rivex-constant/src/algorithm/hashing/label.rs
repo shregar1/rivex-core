@@ -27,6 +27,8 @@ impl HashingLabel {
     pub const BCRYPT: &str = "bcrypt";
     pub const SCRYPT: &str = "scrypt";
     pub const PBKDF2: &str = "PBKDF2";
+    pub const FNV1A_32: &str = "FNV-1a 32";
+    pub const FNV1A_64: &str = "FNV-1a 64";
 }
 
 impl ConstantTrait for HashingLabel {

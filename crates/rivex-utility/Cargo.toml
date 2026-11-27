@@ -1,0 +1,22 @@
+[package]
+name = "rivex-utility"
+description = "Cross-cutting utility abstractions (CRC, hashing, ids, masking, URN) shared across the Rivex workspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+getrandom = { workspace = true }
+uuid = { workspace = true }
+ulid = { workspace = true }
+algox = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+md-5 = { workspace = true }
+base64ct = { workspace = true }
+serde_json = { workspace = true }
+bytes = { workspace = true }
+flate2 = { workspace = true, default-features = false, features = ["zlib-rs"] }
+percent-encoding = { workspace = true }
+serde = { workspace = true }

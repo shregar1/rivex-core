@@ -19,7 +19,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `rivex-server/handler.rs`: Use `headers.append()` instead of `insert()` for multi-value HTTP headers (e.g. Set-Cookie)
 - `rivex-server/handler.rs`: Handle TRACE/CONNECT methods instead of silently mapping unknown methods to GET
 - `rivex-server/listener.rs`: Transient TCP accept errors no longer kill the server
-- `rivex-routing/tree.rs`: Failed route insertions no longer leave orphaned handler entries
+- `rivex-extras/routing/tree.rs`: Failed route insertions no longer leave orphaned handler entries
 - `rivex-http/response.rs`: `error()` method now escapes special characters in JSON detail strings
 - `rivex-middleware/cors.rs`: Reflect single request origin per CORS spec instead of joining multiple origins with commas
 - `rivex-middleware/cors.rs`: Add `Vary: Origin` header when not using wildcard origins
@@ -39,9 +39,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 ### Added
 - Initial release
 - `rivex-http`: HTTP request/response primitives, gzip compression, multipart parsing
-- `rivex-routing`: Radix-tree router built on `matchit` with method-based dispatch
+- `rivex-routing` (later folded into `rivex-extras`): Radix-tree router built on `matchit` with method-based dispatch
 - `rivex-middleware`: Middleware pipeline with CORS, compression, logging, and rate limiting
-- `rivex-openapi`: OpenAPI 3.1 schema generation with builder pattern
+- `rivex-openapi` (later folded into `rivex-extras`): OpenAPI 3.1 schema generation with builder pattern
 - `rivex-ws`: WebSocket upgrade support
 - `rivex-server`: HTTP/1.1 and HTTP/2 server built on Hyper with graceful shutdown
 - `rivex-python`: PyO3 bindings with dedicated Python worker thread and async handler support

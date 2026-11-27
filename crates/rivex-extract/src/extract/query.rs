@@ -1,6 +1,6 @@
 //! `Query<T>` — deserialize query string parameters into a typed struct.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use crate::{extract::FromRequest, rejection::Rejection};
@@ -60,7 +60,7 @@ impl<T: DeserializeOwned + Send> FromRequest for Query<T> {
     type Rejection = Rejection;
 
     async fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         _state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         let qs = req.query_string();
@@ -75,11 +75,11 @@ impl<T: DeserializeOwned + Send> FromRequest for Query<T> {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use http::{HeaderMap, Method, Uri};
+    use http::{HeaderMap, Method, URI};
     use serde::Deserialize;
 
-    fn req(uri: &str) -> RivexRequest {
-        RivexRequest::new(Method::GET, uri.parse::<Uri>().unwrap(), HeaderMap::new(), Bytes::new())
+    fn req(uri: &str) -> Request {
+        Request::new(Method::GET, uri.parse::<URI>().unwrap(), HeaderMap::new(), Bytes::new())
     }
 
     #[derive(Deserialize, Debug, PartialEq)]

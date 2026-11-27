@@ -1,6 +1,18 @@
+//! Compression trait interfaces and abstractions.
+
+
+/// Trait for compression middleware components.
+pub trait CompressionMiddlewareTrait: MiddlewareTrait {
+    /// Identifies the compression variant (e.g. "gzip").
+    fn compression_kind(&self) -> &'static str;
+}
+
+use crate::abstraction::MiddlewareTrait;
 use crate::pipeline::{Middleware, Next};
-use rivex_http::compress::{gzip_encode, should_compress, Encoding};
-use rivex_http::{BoxFuture, HeaderValue, RivexRequest, RivexResponse};
+use rivex_constant::{RequestContent, RequestHeader, TransferCoding};
+use rivex_http::{BoxFuture, HeaderValue, Request, Response};
+use rivex_utility::encoding::Encoding;
+use rivex_utility::file::content_type::ContentType;
 
 pub struct CompressionMiddleware {
     min_size: usize,
@@ -23,29 +35,43 @@ impl Default for CompressionMiddleware {
     }
 }
 
+impl MiddlewareTrait for CompressionMiddleware {
+    fn middleware_kind(&self) -> &'static str {
+        "compress"
+    }
+}
+
+impl CompressionMiddlewareTrait for CompressionMiddleware {
+    fn compression_kind(&self) -> &'static str {
+        "gzip"
+    }
+}
+
 impl Middleware for CompressionMiddleware {
     fn process<'a>(
         &'a self,
-        request: RivexRequest,
+        request: Request,
         next: Next<'a>,
-    ) -> BoxFuture<'a, RivexResponse> {
-        let accept = request.header("accept-encoding").unwrap_or("").to_string();
+    ) -> BoxFuture<'a, Response> {
+        let accept = request
+            .header(RequestHeader::ACCEPT_ENCODING)
+            .unwrap_or("")
+            .to_string();
 
         Box::pin(async move {
             let mut response = next.run(request).await;
 
-            let encoding = Encoding::from_accept(&accept);
-            if encoding == Encoding::Identity {
+            if !accept.contains("gzip") {
                 return response;
             }
 
             let content_type = response
                 .headers
-                .get(http::header::CONTENT_TYPE)
+                .get(RequestHeader::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
 
-            if !should_compress(content_type, response.body.len()) {
+            if !ContentType::should_compress(content_type, response.body.len()) {
                 return response;
             }
 
@@ -53,12 +79,12 @@ impl Middleware for CompressionMiddleware {
                 return response;
             }
 
-            if let Ok(compressed) = gzip_encode(&response.body) {
+            if let Ok(compressed) = Encoding::gzip_encode(&response.body) {
                 if compressed.len() < response.body.len() {
                     response.body = compressed;
                     response.headers.insert(
-                        http::header::CONTENT_ENCODING,
-                        HeaderValue::from_static("gzip"),
+                        RequestContent::CONTENT_ENCODING,
+                        HeaderValue::from_static(TransferCoding::GZIP),
                     );
                 }
             }
@@ -73,18 +99,18 @@ mod tests {
     use super::*;
     use crate::pipeline::Next;
     use rivex_http::{
-        Bytes, HeaderMap, HeaderValue, Method, RivexRequest, RivexResponse, StatusCode, Uri,
+        Bytes, HeaderMap, HeaderValue, Method, Request, Response, StatusCode, URI,
     };
 
-    fn make_request(accept_encoding: &str) -> RivexRequest {
+    fn make_request(accept_encoding: &str) -> Request {
         let mut headers = HeaderMap::new();
         headers.insert(
             "accept-encoding",
             HeaderValue::from_str(accept_encoding).unwrap(),
         );
-        RivexRequest::new(
+        Request::new(
             Method::GET,
-            Uri::from_static("/test"),
+            URI::from_static("/test"),
             headers,
             Bytes::new(),
         )
@@ -92,10 +118,10 @@ mod tests {
 
     fn json_endpoint(
         body: &'static str,
-    ) -> impl Fn(RivexRequest) -> rivex_http::BoxFuture<'static, RivexResponse> + Send + Sync {
+    ) -> impl Fn(Request) -> rivex_http::BoxFuture<'static, Response> + Send + Sync {
         move |_| {
             Box::pin(async move {
-                RivexResponse::json(StatusCode::OK, &serde_json::json!({ "data": body }))
+                Response::json(StatusCode::OK, &serde_json::json!({ "data": body }))
             })
         }
     }
@@ -112,7 +138,7 @@ mod tests {
 
         let encoding = resp
             .headers
-            .get(http::header::CONTENT_ENCODING)
+            .get(RequestContent::CONTENT_ENCODING)
             .map(|v| v.to_str().unwrap().to_string());
         assert_eq!(encoding, Some("gzip".to_string()));
     }
@@ -126,7 +152,10 @@ mod tests {
         let next = Next::new(&[], &ep);
         let resp = mw.process(req, next).await;
 
-        assert!(resp.headers.get(http::header::CONTENT_ENCODING).is_none());
+        assert!(resp
+            .headers
+            .get(RequestContent::CONTENT_ENCODING)
+            .is_none());
     }
 
     #[tokio::test]
@@ -137,6 +166,9 @@ mod tests {
         let next = Next::new(&[], &ep);
         let resp = mw.process(req, next).await;
 
-        assert!(resp.headers.get(http::header::CONTENT_ENCODING).is_none());
+        assert!(resp
+            .headers
+            .get(RequestContent::CONTENT_ENCODING)
+            .is_none());
     }
 }

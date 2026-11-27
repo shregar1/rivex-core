@@ -31,7 +31,7 @@ export interface JsResponseData {
 }
 export declare function version(): string
 export declare function parseCookies(header: string): Record<string, string>
-export interface SetCookieOptions {
+export interface CookieOptions {
   maxAge?: number
   expires?: number
   path?: string
@@ -40,7 +40,7 @@ export interface SetCookieOptions {
   httpOnly?: boolean
   sameSite?: string
 }
-export declare function buildSetCookie(name: string, value: string, options?: SetCookieOptions | undefined | null): string
+export declare function buildCookie(name: string, value: string, options?: CookieOptions | undefined | null): string
 export declare function mimeFromPath(path: string): string
 export interface StaticFileResult {
   body: Buffer
@@ -102,7 +102,7 @@ export interface BasicAuthCredentials {
 }
 export declare function parseBasicAuth(authorization: string): BasicAuthCredentials | null
 export declare function extractClientIp(headers: Array<JsHeaderPair>, remoteAddr?: string | undefined | null): string
-export declare function formatSseEvent(data: string, event?: string | undefined | null, id?: string | undefined | null, retry?: number | undefined | null): string
+export declare function formatSSEEvent(data: string, event?: string | undefined | null, id?: string | undefined | null, retry?: number | undefined | null): string
 export declare class RivexServer {
   constructor()
   /**
@@ -157,7 +157,7 @@ export interface JsWebrtcMetrics {
   totalPacketsLost: number
 }
 
-export interface JsGrpcMethodMetrics {
+export interface JsGRPCMethodMetrics {
   service: string
   method: string
   calls: number
@@ -166,11 +166,11 @@ export interface JsGrpcMethodMetrics {
   latencyP95Ms: number
 }
 
-export interface JsGrpcMetrics {
+export interface JsGRPCMetrics {
   totalCalls: number
   totalErrors: number
   uptimeSeconds: number
-  methods: JsGrpcMethodMetrics[]
+  methods: JsGRPCMethodMetrics[]
 }
 
 export interface JsWsMetrics {
@@ -184,16 +184,16 @@ export interface JsWsMetrics {
 }
 
 export function platformInfo(): JsPlatformInfo
-export function platformHttpRoutes(): JsRouteMetrics[]
-export function platformHttpObserve(method: string, path: string, status: number, latencyMs: number): void
-export function platformHttpStatusBreakdown(): Record<string, number>
+export function platformHTTPRoutes(): JsRouteMetrics[]
+export function platformHTTPObserve(method: string, path: string, status: number, latencyMs: number): void
+export function platformHTTPStatusBreakdown(): Record<string, number>
 export function platformWsConnect(): void
 export function platformWsDisconnect(): void
 export function platformWsMessage(direction: string, size: number): void
 export function platformWsMetrics(): JsWsMetrics
 export function platformWebrtcMetrics(): JsWebrtcMetrics
-export function platformGrpcObserve(service: string, method: string, latencyMs: number, isError: boolean): void
-export function platformGrpcMetrics(): JsGrpcMetrics
+export function platformGRPCObserve(service: string, method: string, latencyMs: number, isError: boolean): void
+export function platformGRPCMetrics(): JsGRPCMetrics
 export function platformAdapterRegister(name: string, protocol: string, detail: string): void
 export function platformAdapterSetHealthy(name: string, healthy: boolean): void
 export function platformAdapterList(): JsAdapterInfo[]

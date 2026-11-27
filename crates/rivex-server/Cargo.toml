@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 rivex-http = { workspace = true }
-rivex-routing = { workspace = true }
+rivex-extras = { workspace = true }
 rivex-middleware = { workspace = true }
 rivex-ws = { workspace = true }
 bytes = { workspace = true }
@@ -24,8 +24,7 @@ libc = "0.2"
 httparse = "1"
 simdutf8 = { workspace = true }
 crossbeam-channel = "0.5"
-rivex-plugins = { workspace = true, optional = true }
 
 [features]
 default = []
-rivex-io-uring = ["dep:rivex-plugins"]
+rivex-io-uring = ["rivex-extras/io-uring"]

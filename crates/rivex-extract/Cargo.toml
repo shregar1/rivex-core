@@ -16,10 +16,9 @@ http         = { workspace = true }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
 tokio        = { workspace = true }
-rivex-openapi = { workspace = true }
+rivex-extras = { workspace = true }
 percent-encoding = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-rivex-macros = { workspace = true }

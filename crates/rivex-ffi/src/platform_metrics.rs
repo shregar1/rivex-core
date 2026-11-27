@@ -9,7 +9,7 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
-use rivex_http::platform_metrics as pm;
+use rivex_utility::metric as pm;
 
 // ---------------------------------------------------------------------------
 // HTTP route metrics
@@ -291,5 +291,5 @@ pub extern "C" fn rivex_platform_info_json() -> *mut c_char {
 /// Intended for test teardown and serverless cold-start scenarios.
 #[no_mangle]
 pub extern "C" fn rivex_platform_reset() {
-    rivex_http::platform_metrics::reset();
+    rivex_utility::metric::reset();
 }

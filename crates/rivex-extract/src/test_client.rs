@@ -1,6 +1,6 @@
 //! `TestClient` for testing Rivex endpoints in-process.
 
-use rivex_http::{HeaderMap, HeaderValue, Method, RivexRequest, RivexResponse, StatusCode};
+use rivex_http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use rivex_server::HandlerFn;
 use bytes::Bytes;
 use serde::de::DeserializeOwned;
@@ -42,7 +42,7 @@ impl TestClient {
         body: Bytes,
     ) -> TestResponse {
         let parsed_uri = uri.parse::<http::Uri>().expect("valid uri");
-        let req = RivexRequest::new(method, parsed_uri, headers, body);
+        let req = Request::new(method, parsed_uri, headers, body);
         let resp = (self.handler)(req).await.into_full();
         TestResponse { resp }
     }
@@ -50,7 +50,7 @@ impl TestClient {
 
 /// Response returned by `TestClient`.
 pub struct TestResponse {
-    resp: RivexResponse,
+    resp: Response,
 }
 
 impl TestResponse {

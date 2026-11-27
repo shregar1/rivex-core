@@ -7,7 +7,7 @@
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use rivex_http::platform_metrics as pm;
+use rivex_utility::metric as pm;
 
 // ---------------------------------------------------------------------------
 // PyPlatformMetrics

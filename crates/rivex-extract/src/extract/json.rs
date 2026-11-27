@@ -1,6 +1,6 @@
 //! `Json<T>` — deserialize the request body as JSON.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use crate::{extract::FromRequest, rejection::Rejection};
@@ -33,7 +33,7 @@ impl<T: DeserializeOwned + Send> FromRequest for Json<T> {
     type Rejection = Rejection;
 
     async fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         _state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         // Validate Content-Type
@@ -59,16 +59,16 @@ impl<T: DeserializeOwned + Send> FromRequest for Json<T> {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use http::{HeaderMap, HeaderValue, Method, Uri};
+    use http::{HeaderMap, HeaderValue, Method, URI};
     use serde::Deserialize;
 
     #[derive(Deserialize, Debug, PartialEq)]
     struct Body { name: String }
 
-    fn req(body: &str) -> RivexRequest {
+    fn req(body: &str) -> Request {
         let mut h = HeaderMap::new();
         h.insert(http::header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        RivexRequest::new(Method::POST, "/".parse::<Uri>().unwrap(), h, Bytes::copy_from_slice(body.as_bytes()))
+        Request::new(Method::POST, "/".parse::<URI>().unwrap(), h, Bytes::copy_from_slice(body.as_bytes()))
     }
 
     #[tokio::test]

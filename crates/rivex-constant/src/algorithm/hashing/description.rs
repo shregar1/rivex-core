@@ -48,6 +48,10 @@ impl HashingDescription {
         "scrypt — memory-hard password-hashing function designed to be expensive on custom hardware.";
     pub const PBKDF2: &str =
         "PBKDF2 — Password-Based Key Derivation Function 2, applies a pseudorandom function many times to a password and salt.";
+    pub const FNV1A_32: &str =
+        "FNV-1a 32 — 32-bit non-cryptographic Fowler-Noll-Vo hash function version 1a.";
+    pub const FNV1A_64: &str =
+        "FNV-1a 64 — 64-bit non-cryptographic Fowler-Noll-Vo hash function version 1a.";
 }
 
 impl ConstantTrait for HashingDescription {

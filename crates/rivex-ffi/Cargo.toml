@@ -16,11 +16,10 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 rivex-http = { workspace = true }
-rivex-routing = { workspace = true }
+rivex-utility = { workspace = true }
+rivex-extras = { workspace = true }
 rivex-middleware = { workspace = true }
 rivex-server = { workspace = true }
-rivex-ws = { workspace = true }
-rivex-asyncapi = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 tokio = { workspace = true }

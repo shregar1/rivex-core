@@ -2,22 +2,20 @@
 resolver = "2"
 members = [
     "crates/rivex-http",
-    "crates/rivex-routing",
+    "crates/rivex-exception",
     "crates/rivex-middleware",
-    "crates/rivex-openapi",
     "crates/rivex-ws",
     "crates/rivex-server",
     "crates/rivex-extract",
-    "crates/rivex-macros",
     "crates/rivex-python",
     "crates/rivex-ffi",
     "crates/rivex-napi",
-    "crates/rivex-plugins",
     "crates/rivex-protocols",
-    "crates/rivex-asyncapi",
     "crates/rivex-constant",
-    "crates/rivex-algorithm",
+    "crates/rivex-utility",
+    "crates/rivex-extras",
     "crates/rivex-smoke-test",
+    "crates/rivex-scripts",
     "sdk/rust",
 ]
 
@@ -30,17 +28,16 @@ authors = ["Shreyansh Singh <sengarsinghshreyansh@gmail.com>", "Shivansh Singh <
 
 [workspace.dependencies]
 rivex-http = { version = "0.1.0", path = "crates/rivex-http" }
-rivex-routing = { version = "0.1.0", path = "crates/rivex-routing" }
+rivex-exception = { version = "0.1.0", path = "crates/rivex-exception" }
 rivex-middleware = { version = "0.1.0", path = "crates/rivex-middleware" }
-rivex-openapi = { version = "0.1.0", path = "crates/rivex-openapi" }
-rivex-asyncapi = { version = "0.1.0", path = "crates/rivex-asyncapi" }
 rivex-ws = { version = "0.1.0", path = "crates/rivex-ws" }
 rivex-server = { version = "0.1.0", path = "crates/rivex-server" }
 rivex-extract = { version = "0.1.0", path = "crates/rivex-extract" }
-rivex-macros = { version = "0.1.0", path = "crates/rivex-macros" }
 rivex-protocols = { version = "0.1.0", path = "crates/rivex-protocols" }
 rivex-constant = { version = "0.1.0", path = "crates/rivex-constant" }
-rivex-algorithm = { version = "0.1.0", path = "crates/rivex-algorithm" }
+algox = "0.1.1"
+rivex-utility = { version = "0.1.0", path = "crates/rivex-utility" }
+rivex-scripts = { version = "0.1.0", path = "crates/rivex-scripts" }
 
 http = "1"
 bytes = "1"
@@ -68,13 +65,16 @@ base64ct = "1"
 md-5 = "0.10"
 percent-encoding = "2"
 getrandom = "0.2"
+ipnet = "2"
+uuid = { version = "1", features = ["v4", "v7"] }
+ulid = "1"
 # SIMD-accelerated UTF-8 validation. Drop-in faster `std::str::from_utf8`
 # for hot per-request paths (header decode, WS text frame decode, etc.).
 simdutf8 = "0.1"
 chrono = "0.4"
 num_cpus = "1.16"
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
-rivex-plugins = { version = "0.1.0", path = "crates/rivex-plugins" }
+rivex-extras = { version = "0.1.0", path = "crates/rivex-extras" }
 # Pin libc to a version compatible with the `io-uring` crate,
 # which uses the pre-0.2.171 `syscall(num: c_long, ...)` signature.
 # Newer libc (>= 0.2.171) changed this to `c_int` which breaks

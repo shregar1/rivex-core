@@ -9,3 +9,9 @@ pub use db::DbMessage;
 pub use header::HeaderMessage;
 pub use http::HTTPMessage;
 pub use miscellaneous::MiscellaneousMessage;
+
+use crate::protocol::abstraction::impl_protocol_constant;
+
+impl_protocol_constant!("http";
+    DbMessage, HeaderMessage, HTTPMessage, MiscellaneousMessage,
+);

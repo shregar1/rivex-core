@@ -1,19 +1,30 @@
+pub trait FlagTrait: Send + Sync {
+    /// Identifies the flag surface (e.g. "registry").
+    fn flag_kind(&self) -> &'static str;
+}
+
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Simple IEEE 802.3 CRC32 hash calculation for percentage rollout stability across SDKs.
-pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+
+/// IEEE 802.3 CRC32 hash for percentage-rollout stability across SDKs.
+pub struct Crc32;
+
+impl Crc32 {
+    /// Compute the CRC32 hash of `data`.
+    pub fn hash(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
         }
+        !crc
     }
-    !crc
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -43,6 +54,12 @@ pub struct FlagRegistry {
 impl Default for FlagRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl FlagTrait for FlagRegistry {
+    fn flag_kind(&self) -> &'static str {
+        "registry"
     }
 }
 
@@ -117,7 +134,7 @@ impl FlagRegistry {
                 .unwrap_or("global");
 
             let hash_input = format!("{}:{}", name, subject);
-            let bucket = crc32(hash_input.as_bytes()) % 100;
+            let bucket = Crc32::hash(hash_input.as_bytes()) % 100;
             return bucket < pct;
         }
 

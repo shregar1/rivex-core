@@ -58,12 +58,12 @@ pub extern "C" fn rivex_platform_detect_json() -> *mut c_char {
         None => "null".to_string(),
     };
     let engine_str = match tuning.engine {
-        Engine::IoUring => "io_uring",
+        Engine::IoURIng => "io_uring",
         Engine::Async => "async",
         Engine::Sync => "sync",
     };
     let recommended_str = match plat.recommended_engine() {
-        Engine::IoUring => "io_uring",
+        Engine::IoURIng => "io_uring",
         Engine::Async => "async",
         Engine::Sync => "sync",
     };

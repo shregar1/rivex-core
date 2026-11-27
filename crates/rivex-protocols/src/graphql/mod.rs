@@ -1,6 +1,6 @@
 //! GraphQL protocol handler for Rivex.
 
-use rivex_http::{RivexResponse, StatusCode};
+use rivex_http::{Response, StatusCode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,11 +41,11 @@ where
         self
     }
 
-    pub fn handle_post(&self, body: &[u8]) -> RivexResponse {
+    pub fn handle_post(&self, body: &[u8]) -> Response {
         match serde_json::from_slice::<GraphQLRequest>(body) {
             Ok(req) => {
                 let res = (self.executor)(req);
-                let mut resp = RivexResponse::new(StatusCode::OK);
+                let mut resp = Response::new(StatusCode::OK);
                 resp.body = bytes::Bytes::from(serde_json::to_string(&res).unwrap_or_default());
                 resp.headers.insert(
                     http::header::CONTENT_TYPE,
@@ -54,7 +54,7 @@ where
                 resp
             }
             Err(_) => {
-                let mut resp = RivexResponse::new(StatusCode::BAD_REQUEST);
+                let mut resp = Response::new(StatusCode::BAD_REQUEST);
                 resp.body = bytes::Bytes::from(r#"{"errors":[{"message":"Invalid GraphQL JSON body"}]}"#);
                 resp.headers.insert(
                     http::header::CONTENT_TYPE,
@@ -65,7 +65,7 @@ where
         }
     }
 
-    pub fn render_graphiql(&self) -> RivexResponse {
+    pub fn render_graphiql(&self) -> Response {
         let html = r#"<!DOCTYPE html>
 <html>
 <head>
@@ -85,7 +85,7 @@ where
     </script>
 </body>
 </html>"#;
-        let mut resp = RivexResponse::new(StatusCode::OK);
+        let mut resp = Response::new(StatusCode::OK);
         resp.body = bytes::Bytes::from(html);
         resp.headers.insert(
             http::header::CONTENT_TYPE,

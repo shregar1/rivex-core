@@ -1,6 +1,6 @@
 //! `Path<T>` — deserialize route path parameters into a typed value.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use crate::{extract::FromRequest, rejection::Rejection};
@@ -31,7 +31,7 @@ impl<T: DeserializeOwned + Send> FromRequest for Path<T> {
     type Rejection = Rejection;
 
     async fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         _state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         // Build a JSON object from path_params so serde can deserialize
@@ -75,11 +75,11 @@ impl<T: DeserializeOwned + Send> FromRequest for Path<T> {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use http::{HeaderMap, Method, Uri};
+    use http::{HeaderMap, Method, URI};
     use std::collections::HashMap;
 
-    fn req_with_params(params: HashMap<String, String>) -> RivexRequest {
-        RivexRequest::new(Method::GET, "/".parse::<Uri>().unwrap(), HeaderMap::new(), Bytes::new())
+    fn req_with_params(params: HashMap<String, String>) -> Request {
+        Request::new(Method::GET, "/".parse::<URI>().unwrap(), HeaderMap::new(), Bytes::new())
             .with_path_params(params)
     }
 

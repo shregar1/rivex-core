@@ -7,8 +7,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rivex-utility = { workspace = true }
+rivex-scripts = { workspace = true }
 http = { workspace = true }
 bytes = { workspace = true }
+uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 flate2 = { workspace = true }

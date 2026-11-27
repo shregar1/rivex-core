@@ -1,6 +1,6 @@
-use crate::constants::HttpHeader;
 use crate::pipeline::{Middleware, Next};
-use rivex_http::{BoxFuture, HeaderValue, RivexRequest, RivexResponse};
+use rivex_constant::RequestHeader;
+use rivex_http::{BoxFuture, HeaderValue, Request, Response};
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
@@ -17,9 +17,9 @@ pub struct RequestContext {
 }
 
 impl RequestContext {
-    pub fn build(request: &RivexRequest) -> Self {
-        let request_id_header = HttpHeader::X_REQUEST_ID.to_string();
-        let tenant_id_header = HttpHeader::X_TENANT_ID.to_string();
+    pub fn build(request: &Request) -> Self {
+        let request_id_header = RequestHeader::X_REQUEST_ID.to_string();
+        let tenant_id_header = RequestHeader::X_TENANT_ID.to_string();
 
         let request_id = request
             .headers
@@ -37,7 +37,7 @@ impl RequestContext {
 
         let correlation_id = request
             .headers
-            .get(HttpHeader::X_CORRELATION_ID)
+            .get(RequestHeader::X_CORRELATION_ID)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
 
@@ -90,8 +90,8 @@ impl Default for RequestContextMiddleware {
 impl RequestContextMiddleware {
     pub fn new() -> Self {
         Self {
-            request_id_header: HttpHeader::X_REQUEST_ID.to_string(),
-            tenant_id_header: HttpHeader::X_TENANT_ID.to_string(),
+            request_id_header: RequestHeader::X_REQUEST_ID.to_string(),
+            tenant_id_header: RequestHeader::X_TENANT_ID.to_string(),
         }
     }
 
@@ -106,9 +106,9 @@ impl RequestContextMiddleware {
 impl Middleware for RequestContextMiddleware {
     fn process<'a>(
         &'a self,
-        mut request: RivexRequest,
+        mut request: Request,
         next: Next<'a>,
-    ) -> BoxFuture<'a, RivexResponse> {
+    ) -> BoxFuture<'a, Response> {
         let request_id = request
             .headers
             .get(&self.request_id_header)
@@ -125,7 +125,7 @@ impl Middleware for RequestContextMiddleware {
 
         let correlation_id = request
             .headers
-            .get(HttpHeader::X_CORRELATION_ID)
+            .get(RequestHeader::X_CORRELATION_ID)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
 
@@ -160,18 +160,18 @@ mod tests {
     use super::*;
     use crate::pipeline::Next;
     use http::HeaderMap;
-    use rivex_http::{Bytes, Method, RivexRequest, RivexResponse, StatusCode, Uri};
+    use rivex_http::{Bytes, Method, Request, Response, StatusCode, URI};
 
-    fn make_request(headers: HeaderMap) -> RivexRequest {
-        RivexRequest::new(Method::GET, Uri::from_static("/test"), headers, Bytes::new())
+    fn make_request(headers: HeaderMap) -> Request {
+        Request::new(Method::GET, URI::from_static("/test"), headers, Bytes::new())
     }
 
     fn endpoint(
-    ) -> impl Fn(RivexRequest) -> rivex_http::BoxFuture<'static, RivexResponse> + Send + Sync {
-        |_| Box::pin(async { RivexResponse::new(StatusCode::OK) })
+    ) -> impl Fn(Request) -> rivex_http::BoxFuture<'static, Response> + Send + Sync {
+        |_| Box::pin(async { Response::new(StatusCode::OK) })
     }
 
-    fn get<'a, T: Send + Sync + 'static>(req: &'a RivexRequest) -> Option<&'a T> {
+    fn get<'a, T: Send + Sync + 'static>(req: &'a Request) -> Option<&'a T> {
         req.extension::<T>()
     }
 
@@ -215,13 +215,13 @@ mod tests {
         // Capture the request seen by the next endpoint to verify
         // extension was installed.
         let req = make_request(headers);
-        let ep = |r: RivexRequest| {
+        let ep = |r: Request| {
             let ctx = get::<RequestContext>(&r).cloned();
             Box::pin(async move {
                 let _ = ctx;
-                RivexResponse::new(StatusCode::OK)
+                Response::new(StatusCode::OK)
             })
-                as rivex_http::BoxFuture<'static, RivexResponse>
+                as rivex_http::BoxFuture<'static, Response>
         };
         let next = Next::new(&[], &ep);
         let resp = mw.process(req, next).await;

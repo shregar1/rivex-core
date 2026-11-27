@@ -2,11 +2,11 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use rivex_http::{RivexResponse, StatusCode};
+use rivex_http::{Response, StatusCode};
 
-pub struct GrpcWebHandler;
+pub struct GRPCWebHandler;
 
-impl GrpcWebHandler {
+impl GRPCWebHandler {
     /// Decodes an incoming gRPC-Web request body. Handles both binary and text (base64) encoding.
     pub fn decode_request(body: &[u8], is_text: bool) -> Result<Vec<u8>, String> {
         if is_text {
@@ -28,8 +28,8 @@ impl GrpcWebHandler {
     }
 
     /// Generates a valid gRPC-Web HTTP response carrying the framed binary payload.
-    pub fn build_response(framed_data: Vec<u8>, is_text: bool) -> RivexResponse {
-        let mut resp = RivexResponse::new(StatusCode::OK);
+    pub fn build_response(framed_data: Vec<u8>, is_text: bool) -> Response {
+        let mut resp = Response::new(StatusCode::OK);
         if is_text {
             let encoded = BASE64.encode(&framed_data);
             resp.body = bytes::Bytes::from(encoded);

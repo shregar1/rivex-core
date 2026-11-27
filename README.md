@@ -32,13 +32,10 @@ Every SDK calls into the same compiled Rust. One routing engine, one parser, one
 | Crate | Responsibility |
 | --- | --- |
 | **rivex-http** | Request/response, header parsing, cookies, multipart, content negotiation, compression, CORS, crypto (HMAC, JWT, AES-GCM) |
-| **rivex-routing** | Radix-tree router (`matchit`), method dispatch, path params, 405 detection |
+| **rivex-extras** | Bundled framework extensions: routing (`matchit`), attribute proc-macros, OpenAPI 3.1, AsyncAPI 2.6, optional transports (HTTP/3 via QUIC, io_uring, fiber runtime) |
 | **rivex-middleware** | Pipeline + CORS, compression, rate limiting, logging, HTTPS redirect, security headers |
-| **rivex-openapi** | OpenAPI 3.1 schema generation |
-| **rivex-asyncapi** | AsyncAPI 2.6 spec for WebSocket/SSE/gRPC-Web/WebRTC |
 | **rivex-ws** | WebSocket handshake, frame encode/decode |
 | **rivex-server** | Tokio + Hyper HTTP/1.1 & HTTP/2 server, graceful shutdown, worker pool |
-| **rivex-plugins** | Optional: HTTP/3 (QUIC), io-uring, fiber runtime |
 | **rivex-python** | PyO3 bindings — compiles to `rivex_core` extension, bundled inside the `rivex` wheel |
 | **rivex-ffi** | C-ABI shared/static lib for Go (CGo) and Ruby (FFI) |
 | **rivex-napi** | N-API addon for JS/TS SDK |
@@ -65,10 +62,10 @@ The Python binding exposes a wide catalog of native functions that move CPU-boun
 ## How a request flows
 
 1. Hyper accepts the connection, hands `rivex-server` a parsed request
-2. `rivex-routing` matches method + path, extracts params
+2. `rivex-extras::routing` matches method + path, extracts params
 3. `rivex-middleware` pipeline runs (CORS, compression, rate limit...)
 4. Binding dispatches handler to a pool of worker threads (each with its own asyncio loop)
-5. Return value converts to `RivexResponse` (JSON-encoded in Rust) and writes out
+5. Return value converts to `Response` (JSON-encoded in Rust) and writes out
 
 ## Build & test
 

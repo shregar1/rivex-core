@@ -1,5 +1,3 @@
-use crate::http::abstraction::HTTPConstantTrait;
-
 use super::super::abstraction::MimeConstantTrait;
 
 pub trait SubtitleConstantTrait: MimeConstantTrait {

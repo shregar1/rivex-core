@@ -10,10 +10,10 @@
 //! # Examples
 //!
 //! ```rust,no_run
-//! use rivex_server::security::{SecurityConfig, CorsConfig, HstsConfig, CsrfConfig};
+//! use rivex_server::security::{SecurityConfig, CORSConfig, HSTSConfig, CSRFConfig};
 //!
 //! let sec = SecurityConfig::default()
-//!     .with_cors(CorsConfig {
+//!     .with_cors(CORSConfig {
 //!         allow_origins: vec!["https://example.com".into()],
 //!         allow_methods: vec!["GET".into(), "POST".into()],
 //!         allow_headers: vec!["content-type".into(), "authorization".into()],
@@ -21,7 +21,7 @@
 //!         allow_credentials: true,
 //!         max_age: 86400,
 //!     })
-//!     .with_hsts(HstsConfig {
+//!     .with_hsts(HSTSConfig {
 //!         max_age: 31_536_000,
 //!         include_subdomains: true,
 //!         preload: true,
@@ -36,7 +36,7 @@
 /// `allow_credentials: true` with `*` is forbidden by the CORS spec —
 /// the server reflects the request's `Origin` instead in that case.
 #[derive(Debug, Clone, Default)]
-pub struct CorsConfig {
+pub struct CORSConfig {
     pub allow_origins: Vec<String>,
     pub allow_methods: Vec<String>,
     pub allow_headers: Vec<String>,
@@ -53,7 +53,7 @@ pub struct CorsConfig {
 /// either the `XSRF-TOKEN` cookie (double-submit) or a server-side
 /// store (token, not implemented yet — left to the app).
 #[derive(Debug, Clone)]
-pub struct CsrfConfig {
+pub struct CSRFConfig {
     pub header_name: String,
     pub cookie_name: String,
     pub safe_methods: Vec<String>,
@@ -63,7 +63,7 @@ pub struct CsrfConfig {
     pub enforce: bool,
 }
 
-impl Default for CsrfConfig {
+impl Default for CSRFConfig {
     fn default() -> Self {
         Self {
             header_name: "X-CSRF-Token".into(),
@@ -80,13 +80,13 @@ impl Default for CsrfConfig {
 /// `preload` should only be set after submitting to
 /// <https://hstspreload.org>.
 #[derive(Debug, Clone)]
-pub struct HstsConfig {
+pub struct HSTSConfig {
     pub max_age: u32,
     pub include_subdomains: bool,
     pub preload: bool,
 }
 
-impl Default for HstsConfig {
+impl Default for HSTSConfig {
     fn default() -> Self {
         Self {
             max_age: 31_536_000, // 1 year
@@ -116,7 +116,7 @@ pub struct TrustedHostsConfig {
 /// `HtmlSafe` wrappers via `rivex_http::response::html_safe()` that
 /// escape `<`, `>`, `&`, `"`, `'` in user-supplied values.
 #[derive(Debug, Clone, Default)]
-pub struct XssConfig {
+pub struct XSSConfig {
     /// When `true`, the framework inspects every response with
     /// `Content-Type: text/html` and escapes `body` through a
     /// recursive HTML escaper before writing. Use this only when
@@ -130,26 +130,26 @@ pub struct XssConfig {
 /// (and the sync equivalent) at startup.
 #[derive(Debug, Clone, Default)]
 pub struct SecurityConfig {
-    pub cors: Option<CorsConfig>,
-    pub csrf: Option<CsrfConfig>,
-    pub hsts: Option<HstsConfig>,
+    pub cors: Option<CORSConfig>,
+    pub csrf: Option<CSRFConfig>,
+    pub hsts: Option<HSTSConfig>,
     pub trusted_hosts: Option<TrustedHostsConfig>,
-    pub xss: Option<XssConfig>,
+    pub xss: Option<XSSConfig>,
     /// Default per-request body cap. Per-route overrides can be
-    /// set via `RivexResponse::with_max_body_size()`.
+    /// set via `Response::with_max_body_size()`.
     pub max_body_size: Option<usize>,
 }
 
 impl SecurityConfig {
-    pub fn with_cors(mut self, c: CorsConfig) -> Self {
+    pub fn with_cors(mut self, c: CORSConfig) -> Self {
         self.cors = Some(c);
         self
     }
-    pub fn with_csrf(mut self, c: CsrfConfig) -> Self {
+    pub fn with_csrf(mut self, c: CSRFConfig) -> Self {
         self.csrf = Some(c);
         self
     }
-    pub fn with_hsts(mut self, c: HstsConfig) -> Self {
+    pub fn with_hsts(mut self, c: HSTSConfig) -> Self {
         self.hsts = Some(c);
         self
     }
@@ -160,7 +160,7 @@ impl SecurityConfig {
         });
         self
     }
-    pub fn with_xss(mut self, c: XssConfig) -> Self {
+    pub fn with_xss(mut self, c: XSSConfig) -> Self {
         self.xss = Some(c);
         self
     }

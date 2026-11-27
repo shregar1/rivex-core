@@ -14,9 +14,8 @@ the Rust core runtime — the crate workspace that powers the framework.
 ```
 crates/
   rivex-http/        # HTTP request/response primitives, compression, multipart
-  rivex-routing/     # Radix-tree router (matchit)
+  rivex-extras/      # Routing, OpenAPI/AsyncAPI spec generation, optional transports (HTTP/3, io_uring, fiber)
   rivex-middleware/   # Middleware pipeline, CORS, compression, rate limiting
-  rivex-openapi/     # OpenAPI 3.1 schema generation
   rivex-ws/          # WebSocket upgrade support
   rivex-server/      # Hyper-based HTTP server
   rivex-python/      # PyO3 bindings

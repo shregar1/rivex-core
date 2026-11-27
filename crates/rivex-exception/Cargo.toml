@@ -1,0 +1,16 @@
+[package]
+name = "rivex-exception"
+description = "HTTP exception types (BaseException + per-status typed exceptions) for Rivex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["web", "http", "exception", "error", "framework"]
+categories = ["web-programming::http-server"]
+
+[dependencies]
+# Rendered exception -> Response depends on rivex-http's Response,
+# iso8601_now() and mint_urn() to fill the standard envelope.
+rivex-http = { workspace = true }
+http       = { workspace = true }
+serde_json = { workspace = true }

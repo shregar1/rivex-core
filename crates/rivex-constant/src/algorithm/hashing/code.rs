@@ -27,6 +27,8 @@ impl HashingCode {
     pub const BCRYPT: u8 = 18;
     pub const SCRYPT: u8 = 19;
     pub const PBKDF2: u8 = 20;
+    pub const FNV1A_32: u8 = 21;
+    pub const FNV1A_64: u8 = 22;
 }
 
 impl ConstantTrait for HashingCode {

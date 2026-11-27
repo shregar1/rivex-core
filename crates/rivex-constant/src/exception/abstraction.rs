@@ -1,15 +1,15 @@
 //! Exception-specific constant trait interfaces and abstractions.
 
 use crate::abstraction::ConstantTrait;
-
-use crate::http::abstraction::HTTPConstantTrait;
+use crate::protocol::abstraction::ProtocolConstantTrait;
 
 /// Trait for exception-code constants.
 ///
-/// Extends [`HTTPConstantTrait`] to mark a type as belonging to the
-/// exception subsystem, and exposes an `exception_kind` identifying the
-/// category of exception (http, db, misc, header, ...).
-pub trait ExceptionConstantTrait: HTTPConstantTrait {
+/// Extends [`ProtocolConstantTrait`] to mark a type as belonging to
+/// the exception subsystem, and exposes an `exception_kind`
+/// identifying the category of exception (http, db, misc, header,
+/// grpc, quic, ...).
+pub trait ExceptionConstantTrait: ProtocolConstantTrait {
     fn exception_kind(&self) -> &'static str;
 }
 
@@ -24,44 +24,44 @@ pub enum ExceptionCategory {
 }
 
 pub fn classify(code: &str) -> ExceptionCategory {
-    use super::db::DbException;
-    use super::header::HeaderException;
-    use super::http::HTTPException;
-    use super::miscellaneous::MiscellaneousException;
+    use super::db::code::DbExceptionCode;
+    use super::header::code::HeaderExceptionCode;
+    use super::protocol::http::code::HTTPExceptionCode;
+    use super::miscellaneous::code::MiscellaneousExceptionCode;
 
     match code {
-        HTTPException::INTERNAL
-        | DbException::CONNECTION
-        | DbException::QUERY
-        | DbException::TIMEOUT
-        | DbException::INTEGRITY
-        | DbException::DUPLICATE
-        | MiscellaneousException::CRYPTO
-        | MiscellaneousException::IO
-        | MiscellaneousException::SERIALIZATION
-        | MiscellaneousException::DESERIALIZATION => ExceptionCategory::Internal,
-        HTTPException::INVALID_REQUEST
-        | HTTPException::VALIDATION
-        | HTTPException::UNAUTHORIZED
-        | HTTPException::FORBIDDEN
-        | HTTPException::NOT_FOUND
-        | HTTPException::METHOD_NOT_ALLOWED
-        | HTTPException::CONFLICT
-        | HTTPException::GONE
-        | HTTPException::PAYLOAD_TOO_LARGE
-        | HTTPException::UNSUPPORTED_MEDIA_TYPE
-        | HTTPException::RATE_LIMITED
-        | MiscellaneousException::PARSE
-        | MiscellaneousException::ROUTING => ExceptionCategory::Client,
-        HTTPException::TIMEOUT
-        | HTTPException::SERVICE_UNAVAILABLE
-        | HTTPException::GATEWAY_TIMEOUT
-        | HTTPException::BAD_GATEWAY => ExceptionCategory::Network,
-        HTTPException::PROTOCOL
-        | HTTPException::HTTP_VERSION
-        | HTTPException::NOT_IMPLEMENTED => ExceptionCategory::Protocol,
-        MiscellaneousException::CONFIG => ExceptionCategory::Internal,
-        HeaderException::CODE | HeaderException::REQUEST_ID => ExceptionCategory::Internal,
+        HTTPExceptionCode::INTERNAL
+        | DbExceptionCode::CONNECTION
+        | DbExceptionCode::QUERY
+        | DbExceptionCode::TIMEOUT
+        | DbExceptionCode::INTEGRITY
+        | DbExceptionCode::DUPLICATE
+        | MiscellaneousExceptionCode::CRYPTO
+        | MiscellaneousExceptionCode::IO
+        | MiscellaneousExceptionCode::SERIALIZATION
+        | MiscellaneousExceptionCode::DESERIALIZATION => ExceptionCategory::Internal,
+        HTTPExceptionCode::INVALID_REQUEST
+        | HTTPExceptionCode::VALIDATION
+        | HTTPExceptionCode::UNAUTHORIZED
+        | HTTPExceptionCode::FORBIDDEN
+        | HTTPExceptionCode::NOT_FOUND
+        | HTTPExceptionCode::METHOD_NOT_ALLOWED
+        | HTTPExceptionCode::CONFLICT
+        | HTTPExceptionCode::GONE
+        | HTTPExceptionCode::PAYLOAD_TOO_LARGE
+        | HTTPExceptionCode::UNSUPPORTED_MEDIA_TYPE
+        | HTTPExceptionCode::RATE_LIMITED
+        | MiscellaneousExceptionCode::PARSE
+        | MiscellaneousExceptionCode::ROUTING => ExceptionCategory::Client,
+        HTTPExceptionCode::TIMEOUT
+        | HTTPExceptionCode::SERVICE_UNAVAILABLE
+        | HTTPExceptionCode::GATEWAY_TIMEOUT
+        | HTTPExceptionCode::BAD_GATEWAY => ExceptionCategory::Network,
+        HTTPExceptionCode::PROTOCOL
+        | HTTPExceptionCode::HTTP_VERSION
+        | HTTPExceptionCode::NOT_IMPLEMENTED => ExceptionCategory::Protocol,
+        MiscellaneousExceptionCode::CONFIG => ExceptionCategory::Internal,
+        HeaderExceptionCode::CODE | HeaderExceptionCode::REQUEST_ID => ExceptionCategory::Internal,
         _ => ExceptionCategory::Internal,
     }
 }

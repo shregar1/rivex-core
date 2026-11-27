@@ -39,9 +39,9 @@ mod rate_limiter;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use rivex_http::{
-    BoxFuture, Bytes, HeaderMap, HeaderName, HeaderValue, RivexRequest, RivexResponse, StatusCode,
+    BoxFuture, Bytes, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode,
 };
-use rivex_routing::{convert_path_pattern, MatchValue};
+use rivex_extras::routing::{convert_path_pattern, MatchValue};
 use rivex_server::{
     serve_sync, HandlerFn, HandlerResponse, Server, ServerConfig, SyncHandlerFn, SyncServerState,
     WsConnection, WsHandlerFn,
@@ -190,7 +190,7 @@ fn push_stream_chunks(state: StreamState) {
 fn process_python_handler(
     py: Python<'_>,
     cb: &PyObject,
-    request: &RivexRequest,
+    request: &Request,
     skip_request: bool,
     direct_response: bool,
     is_async: bool,
@@ -261,30 +261,15 @@ fn resolve_coroutine(
     coro: PyObject,
     event_loop: &Bound<'_, PyAny>,
 ) -> PyResult<PyObject> {
-    // Fast path: drive the coroutine directly with send(None). Most
-    // handlers registered as async def are trivially synchronous (no
-    // actual await expressions). For these we avoid creating a Task
-    // and entering the event loop entirely.
-    match coro.call_method1(py, "send", (py.None(),)) {
-        Ok(_) => {
-            // The coroutine yielded — it's a real async function.
-            // Fall back to running via the event loop (coroutine is
-            // partially consumed, but asyncio can still drive it).
-            event_loop
-                .call_method1("run_until_complete", (&coro,))
-                .map(|v| v.unbind())
-        }
-        Err(e) => {
-            if e.is_instance_of::<pyo3::exceptions::PyStopIteration>(py) {
-                // Normal completion: extract the return value.
-                e.value_bound(py)
-                    .getattr("value")
-                    .map(|v| v.unbind())
-            } else {
-                Err(e)
-            }
-        }
-    }
+    // Always drive the coroutine through the event loop so the loop is
+    // running before any of the coroutine's code executes. Previously we
+    // sent None() first as a "fast path"; that executed the handler's
+    // prelude with NO running event loop, so any awaited code that calls
+    // asyncio.get_running_loop() up front (e.g. SQLAlchemy's async
+    // engine.begin()) failed with "RuntimeError: no running event loop".
+    event_loop
+        .call_method1("run_until_complete", (&coro,))
+        .map(|v| v.unbind())
 }
 
 // ---------------------------------------------------------------------------
@@ -297,7 +282,7 @@ pub struct RivexServer {
     ws_routes: Vec<(String, Arc<PyObject>)>,
     /// Const-route registrations. Each entry is (method, path,
     /// status, body_bytes, headers_map). We store the rendered
-    /// RivexResponse next to it so the const_router can be built
+    /// Response next to it so the const_router can be built
     /// once at server start, not per request.
     const_routes: Vec<(String, String, u16, Vec<u8>, rivex_http::HeaderMap)>,
     /// Tier 1 security config — CORS, CSRF, HSTS, trusted hosts,
@@ -319,14 +304,13 @@ pub struct RivexServer {
     obs_health_liveness: String,
     obs_health_readiness: String,
     security_headers: Option<rivex_middleware::SecurityHeadersMiddleware>,
-    request_context: Option<rivex_middleware::RequestContextMiddleware>,
     request_timeout: Option<rivex_middleware::RequestTimeoutMiddleware>,
     request_validation: Option<rivex_middleware::RequestValidationMiddleware>,
     audit_logger: Option<rivex_middleware::AuditLoggerMiddleware>,
     authorization: Option<rivex_middleware::AuthorizationMiddleware>,
     idempotency: Option<rivex_middleware::IdempotencyMiddleware>,
     /// Tier 4 JWT auth config.
-    auth_jwt: Option<rivex_middleware::auth::JwtAuthConfig>,
+    auth_jwt: Option<rivex_middleware::auth::JWTAuthConfig>,
 }
 
 #[pymethods]
@@ -347,7 +331,6 @@ impl RivexServer {
             obs_health_liveness: "/healthz".to_string(),
             obs_health_readiness: "/readyz".to_string(),
             security_headers: None,
-            request_context: None,
             request_timeout: None,
             request_validation: None,
             audit_logger: None,
@@ -462,7 +445,7 @@ impl RivexServer {
     /// header. Invalid / missing tokens get a 401 response.
     #[pyo3(signature = (secret, algorithm="HS256", issuer=None, audience=None, required=true))]
     fn set_jwt_auth(&mut self, secret: &str, algorithm: &str, issuer: Option<&str>, audience: Option<&str>, required: bool) {
-        self.auth_jwt = Some(rivex_middleware::JwtAuthConfig {
+        self.auth_jwt = Some(rivex_middleware::JWTAuthConfig {
             secret: secret.to_string(),
             algorithm: algorithm.to_string(),
             issuer: issuer.map(String::from),
@@ -528,30 +511,6 @@ impl RivexServer {
     }
     fn clear_security_headers(&mut self) { self.security_headers = None; }
 
-    #[pyo3(signature = (request_id_header=None, tenant_id_header=None))]
-    fn set_request_context(
-        &mut self,
-        request_id_header: Option<&str>,
-        tenant_id_header: Option<&str>,
-    ) {
-        let mw = match (request_id_header, tenant_id_header) {
-            (Some(rid), Some(tid)) => {
-                rivex_middleware::RequestContextMiddleware::with_headers(rid, tid)
-            }
-            (Some(rid), None) => rivex_middleware::RequestContextMiddleware::with_headers(
-                rid,
-                rivex_middleware::HttpHeader::X_TENANT_ID,
-            ),
-            (None, Some(tid)) => rivex_middleware::RequestContextMiddleware::with_headers(
-                rivex_middleware::HttpHeader::X_REQUEST_ID,
-                tid,
-            ),
-            (None, None) => rivex_middleware::RequestContextMiddleware::new(),
-        };
-        self.request_context = Some(mw);
-    }
-    fn clear_request_context(&mut self) { self.request_context = None; }
-
     #[pyo3(signature = (timeout_ms=None, status_on_timeout=None, message=None))]
     fn set_request_timeout(
         &mut self,
@@ -567,7 +526,7 @@ impl RivexServer {
             std::time::Duration::from_millis(ms),
         );
         if let Some(code) = status_on_timeout {
-            mw = mw.with_status(rivex_middleware::HttpStatus::code(code));
+            mw = mw.with_status(rivex_constant::status_from_code(code));
         }
         if let Some(msg) = message {
             mw = mw.with_message(msg);
@@ -803,8 +762,6 @@ impl RivexServer {
         // rather than ``Box`` for this reason).
         let mut security_headers: Option<rivex_middleware::SecurityHeadersMiddleware> =
             self.security_headers.clone();
-        let mut request_context: Option<rivex_middleware::RequestContextMiddleware> =
-            self.request_context.clone();
         let mut request_validation: Option<rivex_middleware::RequestValidationMiddleware> =
             self.request_validation.clone();
         let mut request_timeout: Option<rivex_middleware::RequestTimeoutMiddleware> =
@@ -880,9 +837,6 @@ impl RivexServer {
                 if let Some(mw) = security_headers.take() {
                     server = server.with_security_headers(mw);
                 }
-                if let Some(mw) = request_context.take() {
-                    server = server.with_request_context(mw);
-                }
                 if let Some(mw) = request_validation.take() {
                     server = server.with_request_validation(mw);
                 }
@@ -937,12 +891,12 @@ impl RivexServer {
                 // Wire up const routes — pre-baked responses that bypass
                 // the router and middleware stack on every match.
                 for (method, path, status, body, headers) in const_routes {
-                    let response = rivex_http::RivexResponse {
-                        status: rivex_http::StatusCode::from_u16(status)
+                    let response = rivex_http::Response::from_parts(
+                        rivex_http::StatusCode::from_u16(status)
                             .unwrap_or(rivex_http::StatusCode::OK),
                         headers,
-                        body: bytes::Bytes::copy_from_slice(&body),
-                    };
+                        bytes::Bytes::copy_from_slice(&body),
+                    );
                     if let Err(e) = server.add_const_route(&method, &path, response) {
                         return Err(pyo3::exceptions::PyValueError::new_err(e.to_string()));
                     }
@@ -1130,7 +1084,7 @@ fn make_handler(
     debug: bool,
 ) -> HandlerFn {
     Arc::new(
-        move |request: RivexRequest| -> BoxFuture<'static, HandlerResponse> {
+        move |request: Request| -> BoxFuture<'static, HandlerResponse> {
             let cb = Arc::clone(&callback);
             let skip_req = skip_request;
             let is_async_fn = is_async;
@@ -1161,7 +1115,7 @@ fn make_handler(
                                         Ok(envelope) => {
                                             // ``to_response`` returns a
                                             // Python dict; convert to a
-                                            // RivexResponse with the
+                                            // Response with the
                                             // typed status code (read
                                             // off the exception).
                                             let exc_sc: u16 = val
@@ -1174,7 +1128,7 @@ fn make_handler(
                                                 json::dumps(py, &envelope)
                                             })
                                             .unwrap_or_else(|_| b"{}".to_vec());
-                                            let mut resp = RivexResponse::new(status).with_body(body);
+                                            let mut resp = Response::new(status).with_body(body);
                                             resp.headers.insert(
                                                 http::header::CONTENT_TYPE,
                                                 http::HeaderValue::from_static(
@@ -1203,7 +1157,7 @@ fn make_handler(
                                         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                                     Ok((
                                         HandlerResponse::Full(
-                                            RivexResponse::error(status, &detail),
+                                            Response::error(status, &detail),
                                         ),
                                         None,
                                     ))
@@ -1226,7 +1180,7 @@ fn make_handler(
                         response
                     }
                     Ok(Err(_)) | Err(_) => {
-                        HandlerResponse::Full(RivexResponse::internal_error())
+                        HandlerResponse::Full(Response::internal_error())
                     }
                 }
             })
@@ -1240,7 +1194,7 @@ fn make_handler(
 
 #[pyclass]
 pub struct RivexASGI {
-    router: rivex_routing::Router<usize>,
+    router: rivex_extras::routing::Router<usize>,
     handlers: Vec<PyObject>,
 }
 
@@ -1249,7 +1203,7 @@ impl RivexASGI {
     #[new]
     fn new() -> Self {
         Self {
-            router: rivex_routing::Router::new(),
+            router: rivex_extras::routing::Router::new(),
             handlers: Vec::new(),
         }
     }
@@ -1542,7 +1496,7 @@ fn create_stream_sender(buffer_size: Option<usize>) -> (u64, StreamSender) {
 
 fn request_to_py_dict<'py>(
     py: Python<'py>,
-    request: &RivexRequest,
+    request: &Request,
 ) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new_bound(py);
 
@@ -1576,7 +1530,7 @@ fn request_to_py_dict<'py>(
 
     // Pre-parse query string in Rust — avoids Python-side urllib.parse.parse_qs
     if !qs.is_empty() {
-        let parsed = rivex_http::parse::parse_query_string(qs);
+        let parsed = rivex_utility::QueryString::parse(qs);
         let qp = PyDict::new_bound(py);
         for (key, values) in parsed {
             let list = PyList::new_bound(py, &values);
@@ -1647,7 +1601,7 @@ fn pydict_to_security_config<'py>(
     _py: Python<'py>,
     obj: &pyo3::Bound<'py, pyo3::types::PyAny>,
 ) -> PyResult<rivex_server::SecurityConfig> {
-    use rivex_server::{CorsConfig, CsrfConfig, HstsConfig, SecurityConfig, TrustedHostsConfig, XssConfig};
+    use rivex_server::{CORSConfig, CSRFConfig, HSTSConfig, SecurityConfig, TrustedHostsConfig, XSSConfig};
 
     let dict = obj.downcast::<pyo3::types::PyDict>().map_err(|e| {
         pyo3::exceptions::PyTypeError::new_err(format!(
@@ -1700,7 +1654,7 @@ fn pydict_to_security_config<'py>(
                     "cors must be a dict, got {e}"
                 ))
             })?;
-            cfg.cors = Some(CorsConfig {
+            cfg.cors = Some(CORSConfig {
                 allow_origins: get_str_vec(&cors_dict, "allow_origins")?,
                 allow_methods: get_str_vec(&cors_dict, "allow_methods")?,
                 allow_headers: get_str_vec(&cors_dict, "allow_headers")?,
@@ -1730,7 +1684,7 @@ fn pydict_to_security_config<'py>(
                     m
                 }
             };
-            cfg.csrf = Some(CsrfConfig {
+            cfg.csrf = Some(CSRFConfig {
                 header_name: get(&csrf_dict, "header_name")?
                     .unwrap_or_else(|| "X-CSRF-Token".into()),
                 cookie_name: get(&csrf_dict, "cookie_name")?
@@ -1748,7 +1702,7 @@ fn pydict_to_security_config<'py>(
                     "hsts must be a dict, got {e}"
                 ))
             })?;
-            cfg.hsts = Some(HstsConfig {
+            cfg.hsts = Some(HSTSConfig {
                 max_age: get(&hsts_dict, "max_age")?.unwrap_or(31_536_000),
                 include_subdomains: get(&hsts_dict, "include_subdomains")?
                     .unwrap_or(true),
@@ -1778,7 +1732,7 @@ fn pydict_to_security_config<'py>(
                     "xss must be a dict, got {e}"
                 ))
             })?;
-            cfg.xss = Some(XssConfig {
+            cfg.xss = Some(XSSConfig {
                 auto_escape_html: get(&xss_dict, "auto_escape_html")?
                     .unwrap_or(false),
             });
@@ -1879,7 +1833,7 @@ fn pyheaders_to_headermap(
     Ok(headers)
 }
 
-fn py_result_to_response(py: Python<'_>, result: PyObject) -> PyResult<RivexResponse> {
+fn py_result_to_response(py: Python<'_>, result: PyObject) -> PyResult<Response> {
     let dict = result.downcast_bound::<PyDict>(py)?;
 
     let status_code = dict
@@ -1913,7 +1867,7 @@ fn py_result_to_response(py: Python<'_>, result: PyObject) -> PyResult<RivexResp
         }
     }
 
-    let mut response = RivexResponse::new(status).with_body(body);
+    let mut response = Response::new(status).with_body(body);
     for (name, value) in headers.iter() {
         response.headers.append(name.clone(), value.clone());
     }
@@ -1925,33 +1879,33 @@ fn py_direct_result_to_response(
     result: PyObject,
     status_code: u16,
     _debug: bool,
-) -> PyResult<RivexResponse> {
+) -> PyResult<Response> {
     let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let obj = result.bind(py);
 
     if obj.is_none() {
-        return Ok(RivexResponse::new(StatusCode::NO_CONTENT));
+        return Ok(Response::new(StatusCode::NO_CONTENT));
     }
 
     if let Ok(s) = obj.extract::<String>() {
-        return Ok(RivexResponse::text(status, &s));
+        return Ok(Response::text(status, &s));
     }
 
     if let Ok(b) = obj.downcast::<PyBytes>() {
-        return Ok(RivexResponse::new(status).with_body(Bytes::copy_from_slice(b.as_bytes())));
+        return Ok(Response::new(status).with_body(Bytes::copy_from_slice(b.as_bytes())));
     }
 
     // Direct PyObject -> JSON bytes path (no serde_json::Value intermediate).
     match json::dumps(py, obj) {
         Ok(bytes) => {
-            let mut resp = RivexResponse::new(status).with_body(Bytes::from(bytes));
+            let mut resp = Response::new(status).with_body(Bytes::from(bytes));
             resp.headers.insert(
                 http::header::CONTENT_TYPE,
                 HeaderValue::from_static("application/json"),
             );
             Ok(resp)
         }
-        Err(_) => Ok(RivexResponse::error(
+        Err(_) => Ok(Response::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not serialize response",
         )),
@@ -1996,12 +1950,12 @@ fn platform_detect_json() -> String {
         None => "null".to_string(),
     };
     let engine_str = match tuning.engine {
-        Engine::IoUring => "io_uring",
+        Engine::IoURIng => "io_uring",
         Engine::Async => "async",
         Engine::Sync => "sync",
     };
     let recommended_str = match plat.recommended_engine() {
-        Engine::IoUring => "io_uring",
+        Engine::IoURIng => "io_uring",
         Engine::Async => "async",
         Engine::Sync => "sync",
     };
@@ -2059,7 +2013,7 @@ fn platform_detect_json() -> String {
 
 #[pyfunction]
 fn parse_cookies(py: Python<'_>, header: &str) -> PyResult<PyObject> {
-    let cookies = rivex_http::parse_cookies(header);
+    let cookies = rivex_utility::CookieUtil::parse(header);
     let dict = PyDict::new_bound(py);
     for (k, v) in cookies {
         dict.set_item(k, v)?;
@@ -2080,7 +2034,7 @@ fn build_set_cookie(
     http_only: bool,
     same_site: Option<&str>,
 ) -> String {
-    let mut cookie = rivex_http::SetCookie::new(name, value);
+    let mut cookie = rivex_http::Cookie::new(name, value);
     if let Some(ma) = max_age {
         cookie = cookie.max_age(ma);
     }
@@ -2284,7 +2238,7 @@ fn render_health_html(
 struct RouteInfo {
     method: String,
     path_pattern: String,
-    constraints: HashMap<String, rivex_routing::TypeConstraint>,
+    constraints: HashMap<String, rivex_extras::routing::TypeConstraint>,
     host: Option<String>,
     handler: PyObject,
     in_trie: bool,
@@ -2292,7 +2246,7 @@ struct RouteInfo {
 
 #[pyclass]
 pub struct RivexSyncApp {
-    router: rivex_routing::Router<usize>,
+    router: rivex_extras::routing::Router<usize>,
     routes: Vec<RouteInfo>,
 }
 
@@ -2301,7 +2255,7 @@ impl RivexSyncApp {
     #[new]
     fn new() -> Self {
         Self {
-            router: rivex_routing::Router::new(),
+            router: rivex_extras::routing::Router::new(),
             routes: Vec::new(),
         }
     }
@@ -2314,7 +2268,7 @@ impl RivexSyncApp {
         handler: PyObject,
         host: Option<&str>,
     ) -> PyResult<()> {
-        let constraints = rivex_routing::extract_type_constraints(path);
+        let constraints = rivex_extras::routing::extract_type_constraints(path);
         let has_host = host.is_some();
         let idx = self.routes.len();
 
@@ -2366,11 +2320,11 @@ impl RivexSyncApp {
             if r.method == method || r.host.is_some() {
                 return false;
             }
-            if let Some(m) = rivex_routing::match_path(&r.path_pattern, &path) {
+            if let Some(m) = rivex_extras::routing::match_path(&r.path_pattern, &path) {
                 let str_params: HashMap<String, String> =
                     m.into_iter().map(|(k, v)| (k, v.as_str())).collect();
                 r.constraints.is_empty()
-                    || rivex_routing::validate_path_params(&str_params, &r.constraints)
+                    || rivex_extras::routing::validate_path_params(&str_params, &r.constraints)
             } else {
                 false
             }
@@ -2462,11 +2416,11 @@ impl RivexSyncApp {
                     if route_host != req_host {
                         continue;
                     }
-                    let m = rivex_routing::match_path(&route.path_pattern, path)?;
+                    let m = rivex_extras::routing::match_path(&route.path_pattern, path)?;
                     let str_params: HashMap<String, String> =
                         m.into_iter().map(|(k, v)| (k, v.as_str())).collect();
                     if !route.constraints.is_empty()
-                        && !rivex_routing::validate_path_params(&str_params, &route.constraints)
+                        && !rivex_extras::routing::validate_path_params(&str_params, &route.constraints)
                     {
                         continue;
                     }
@@ -2480,7 +2434,7 @@ impl RivexSyncApp {
             let route = &self.routes[*matched.handler];
             let str_params = matched.params.into_map();
             if route.constraints.is_empty()
-                || rivex_routing::validate_path_params(&str_params, &route.constraints)
+                || rivex_extras::routing::validate_path_params(&str_params, &route.constraints)
             {
                 return Some((&route.handler, str_params));
             }
@@ -2491,11 +2445,11 @@ impl RivexSyncApp {
             if route.method != method || route.in_trie || route.host.is_some() {
                 continue;
             }
-            if let Some(m) = rivex_routing::match_path(&route.path_pattern, path) {
+            if let Some(m) = rivex_extras::routing::match_path(&route.path_pattern, path) {
                 let str_params: HashMap<String, String> =
                     m.into_iter().map(|(k, v)| (k, v.as_str())).collect();
                 if !route.constraints.is_empty()
-                    && !rivex_routing::validate_path_params(&str_params, &route.constraints)
+                    && !rivex_extras::routing::validate_path_params(&str_params, &route.constraints)
                 {
                     continue;
                 }
@@ -2531,7 +2485,7 @@ pub struct RivexSyncServer {
     routes: Vec<(String, String, Arc<PyObject>, bool, bool, bool, u16, bool)>,
     /// Const-route registrations. Each entry is (method, path,
     /// status, body_bytes, headers_map). We store the rendered
-    /// RivexResponse next to it so the const_router can be built
+    /// Response next to it so the const_router can be built
     /// once at sync-server start, not per request.
     const_routes: Vec<(String, String, u16, Vec<u8>, rivex_http::HeaderMap)>,
     /// Tier 1 security config (CORS, CSRF, HSTS, trusted hosts,
@@ -2550,7 +2504,7 @@ pub struct RivexSyncServer {
     #[allow(dead_code)]
     idempotency: Option<rivex_middleware::IdempotencyMiddleware>,
     /// Tier 4 JWT auth config.
-    auth_jwt: Option<rivex_middleware::auth::JwtAuthConfig>,
+    auth_jwt: Option<rivex_middleware::auth::JWTAuthConfig>,
 }
 
 #[pymethods]
@@ -2705,7 +2659,7 @@ impl RivexSyncServer {
 
     #[pyo3(signature = (secret, algorithm="HS256", issuer=None, audience=None, required=true))]
     fn set_jwt_auth(&mut self, secret: &str, algorithm: &str, issuer: Option<&str>, audience: Option<&str>, required: bool) {
-        self.auth_jwt = Some(rivex_middleware::JwtAuthConfig {
+        self.auth_jwt = Some(rivex_middleware::JWTAuthConfig {
             secret: secret.to_string(),
             algorithm: algorithm.to_string(),
             issuer: issuer.map(String::from),
@@ -2743,15 +2697,6 @@ impl RivexSyncServer {
     ) {
         let _ = (content_security_policy, x_frame_options, x_content_type_options,
                  referrer_policy, permissions_policy, coop, corp, coep);
-    }
-
-    #[pyo3(signature = (request_id_header=None, tenant_id_header=None))]
-    fn set_request_context(
-        &mut self,
-        request_id_header: Option<&str>,
-        tenant_id_header: Option<&str>,
-    ) {
-        let _ = (request_id_header, tenant_id_header);
     }
 
     #[pyo3(signature = (timeout_ms=None, status_on_timeout=None, message=None))]
@@ -2866,7 +2811,7 @@ impl RivexSyncServer {
         let threads = num_threads.unwrap_or(4);
 
         py.allow_threads(move || {
-            let mut router = rivex_routing::Router::new();
+            let mut router = rivex_extras::routing::Router::new();
 
             for (
                 method,
@@ -2900,18 +2845,18 @@ impl RivexSyncServer {
 
             // ── Wire the const routes into the const-router ────
             // Each pre-baked response becomes a (method, path) →
-            // RivexResponse lookup that's O(1) on the hot path. The
+            // Response lookup that's O(1) on the hot path. The
             // const-router also pre-encodes the HTTP/1.1 wire
             // bytes at insert time, so the per-request cost is one
             // `Bytes::clone` + one `write_all` syscall.
-            let mut const_router = rivex_routing::ConstRouter::new();
+            let mut const_router = rivex_extras::routing::ConstRouter::new();
             for (method, path, status, body, headers) in &self.const_routes {
-                let response = rivex_http::RivexResponse {
-                    status: rivex_http::StatusCode::from_u16(*status)
+                let response = rivex_http::Response::from_parts(
+                    rivex_http::StatusCode::from_u16(*status)
                         .unwrap_or(rivex_http::StatusCode::OK),
-                    headers: headers.clone(),
-                    body: bytes::Bytes::copy_from_slice(body),
-                };
+                    headers.clone(),
+                    bytes::Bytes::copy_from_slice(body),
+                );
                 if let Err(e) = const_router.insert(method, path, response) {
                     return Err(pyo3::exceptions::PyValueError::new_err(
                         e.to_string(),
@@ -2947,7 +2892,7 @@ impl RivexSyncServer {
                 (&obs.liveness_path, &obs.readiness_path)
             {
                 let make_health_resp = |status: u16| {
-                    let mut r = rivex_http::RivexResponse::new(
+                    let mut r = rivex_http::Response::new(
                         rivex_http::StatusCode::from_u16(status)
                             .unwrap_or(rivex_http::StatusCode::OK),
                     );
@@ -2974,10 +2919,10 @@ impl RivexSyncServer {
             // We do NOT insert a const-route here because the
             // /metrics body is dynamic (changes per request).
             if obs.metrics_path.is_some() {
-                rivex_middleware::init_metrics_registry();
+                rivex_middleware::MetricsUtil::init();
             }
             if obs.json_logging {
-                rivex_middleware::init_tracing_subscriber();
+                rivex_middleware::TracingUtil::init();
             }
             let state = Arc::new(SyncServerState {
                 router,
@@ -3004,7 +2949,7 @@ fn make_sync_handler(
     status_code: u16,
     debug: bool,
 ) -> SyncHandlerFn {
-    Arc::new(move |request: RivexRequest| -> HandlerResponse {
+    Arc::new(move |request: Request| -> HandlerResponse {
         let cb = Arc::clone(&callback);
         let skip_req = skip_request;
         let is_async_fn = is_async;
@@ -3037,10 +2982,10 @@ fn make_sync_handler(
                     if exc_sc != 500 {
                         let status = StatusCode::from_u16(exc_sc)
                             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                        HandlerResponse::Full(RivexResponse::error(status, &detail))
+                        HandlerResponse::Full(Response::error(status, &detail))
                     } else {
                         eprintln!("  Python handler error: {}", e);
-                        HandlerResponse::Full(RivexResponse::internal_error())
+                        HandlerResponse::Full(Response::internal_error())
                     }
                 }
             }
@@ -3058,7 +3003,7 @@ fn match_path<'py>(
     pattern: &str,
     path: &str,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    match rivex_routing::match_path(pattern, path) {
+    match rivex_extras::routing::match_path(pattern, path) {
         Some(m) => {
             let dict = PyDict::new_bound(py);
             for (k, v) in m {
@@ -3076,16 +3021,16 @@ fn match_path<'py>(
 
 #[pyfunction]
 fn extract_type_constraints<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
-    let constraints = rivex_routing::extract_type_constraints(path);
+    let constraints = rivex_extras::routing::extract_type_constraints(path);
     let dict = PyDict::new_bound(py);
     for (name, tc) in constraints {
         let (kind, pattern): (&str, Option<&str>) = match &tc {
-            rivex_routing::TypeConstraint::Int => ("int", None),
-            rivex_routing::TypeConstraint::Float => ("float", None),
-            rivex_routing::TypeConstraint::Uuid => ("uuid", None),
-            rivex_routing::TypeConstraint::Str => ("str", None),
-            rivex_routing::TypeConstraint::Path => ("path", None),
-            rivex_routing::TypeConstraint::Re(p) => ("re", Some(p.as_str())),
+            rivex_extras::routing::TypeConstraint::Int => ("int", None),
+            rivex_extras::routing::TypeConstraint::Float => ("float", None),
+            rivex_extras::routing::TypeConstraint::Uuid => ("uuid", None),
+            rivex_extras::routing::TypeConstraint::Str => ("str", None),
+            rivex_extras::routing::TypeConstraint::Path => ("path", None),
+            rivex_extras::routing::TypeConstraint::Re(p) => ("re", Some(p.as_str())),
         };
         let val = PyTuple::new_bound(py, &[kind.to_object(py), pattern.to_object(py)]);
         dict.set_item(name, val)?;
@@ -3098,21 +3043,21 @@ fn validate_path_params(
     params: HashMap<String, String>,
     constraints: HashMap<String, (String, Option<String>)>,
 ) -> bool {
-    let tc_map: HashMap<String, rivex_routing::TypeConstraint> = constraints
+    let tc_map: HashMap<String, rivex_extras::routing::TypeConstraint> = constraints
         .into_iter()
         .map(|(name, (kind, pattern))| {
             let tc = match kind.as_str() {
-                "int" => rivex_routing::TypeConstraint::Int,
-                "float" => rivex_routing::TypeConstraint::Float,
-                "uuid" => rivex_routing::TypeConstraint::Uuid,
-                "path" => rivex_routing::TypeConstraint::Path,
-                "re" => rivex_routing::TypeConstraint::Re(pattern.unwrap_or_default()),
-                _ => rivex_routing::TypeConstraint::Str,
+                "int" => rivex_extras::routing::TypeConstraint::Int,
+                "float" => rivex_extras::routing::TypeConstraint::Float,
+                "uuid" => rivex_extras::routing::TypeConstraint::Uuid,
+                "path" => rivex_extras::routing::TypeConstraint::Path,
+                "re" => rivex_extras::routing::TypeConstraint::Re(pattern.unwrap_or_default()),
+                _ => rivex_extras::routing::TypeConstraint::Str,
             };
             (name, tc)
         })
         .collect();
-    rivex_routing::validate_path_params(&params, &tc_map)
+    rivex_extras::routing::validate_path_params(&params, &tc_map)
 }
 
 // ---------------------------------------------------------------------------
@@ -3137,15 +3082,15 @@ fn json_deserialize(py: Python<'_>, data: &[u8]) -> PyResult<PyObject> {
 #[pyfunction]
 #[pyo3(signature = (payload_json, secret, expires_in=None))]
 fn jwt_encode(payload_json: &str, secret: &str, expires_in: Option<u64>) -> PyResult<String> {
-    rivex_http::crypto::jwt_encode(payload_json, secret, expires_in)
+    rivex_utility::jwt::JwtUtil::encode(payload_json, secret, expires_in)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }
 
 #[pyfunction]
 #[pyo3(signature = (token, secret, verify=true))]
 fn jwt_decode(token: &str, secret: &str, verify: bool) -> PyResult<String> {
-    rivex_http::crypto::jwt_decode(token, secret, verify).map_err(|e| match e {
-        rivex_http::crypto::JwtError::ExpiredToken => {
+    rivex_utility::jwt::JwtUtil::decode(token, secret, verify).map_err(|e| match e {
+        rivex_utility::jwt::JWTError::ExpiredToken => {
             pyo3::exceptions::PyValueError::new_err("expired")
         }
         _ => pyo3::exceptions::PyValueError::new_err(e.to_string()),
@@ -3155,34 +3100,34 @@ fn jwt_decode(token: &str, secret: &str, verify: bool) -> PyResult<String> {
 #[pyfunction]
 fn session_sign(py: Python<'_>, data: &[u8], secret: &[u8]) -> String {
     let _ = py;
-    rivex_http::crypto::session_sign(data, secret)
+    rivex_utility::session::SessionUtil::sign(data, secret)
 }
 
 #[pyfunction]
 fn session_verify(py: Python<'_>, token: &str, secret: &[u8]) -> Option<PyObject> {
-    rivex_http::crypto::session_verify(token, secret)
+    rivex_utility::session::SessionUtil::verify(token, secret)
         .map(|data| PyBytes::new_bound(py, &data).into())
 }
 
 #[pyfunction]
 fn csrf_generate_token(secret: &[u8]) -> String {
-    rivex_http::crypto::csrf_generate_token(secret)
+    rivex_utility::session::SessionUtil::csrf_token(secret)
 }
 
 #[pyfunction]
 fn hmac_compare(a: &str, b: &str) -> bool {
-    rivex_http::crypto::constant_time_eq(a, b)
+    rivex_utility::crypto::CryptoUtil::constant_time_str_eq(a, b)
 }
 
 #[pyfunction]
 fn md5_hex(py: Python<'_>, data: &[u8]) -> String {
     let _ = py;
-    rivex_http::crypto::md5_hex(data)
+    rivex_utility::crypto::CryptoUtil::md5_hex(data)
 }
 
 #[pyfunction]
 fn parse_accept<'py>(py: Python<'py>, header: &str) -> PyResult<Bound<'py, PyList>> {
-    let parsed = rivex_http::negotiate::parse_accept(header);
+    let parsed = rivex_utility::Negotiate::parse_accept(header);
     let items: Vec<Bound<'_, PyTuple>> = parsed
         .into_iter()
         .map(|(media, q)| PyTuple::new_bound(py, &[media.to_object(py), q.to_object(py)]))
@@ -3193,12 +3138,12 @@ fn parse_accept<'py>(py: Python<'py>, header: &str) -> PyResult<Bound<'py, PyLis
 #[pyfunction]
 fn best_match(header: &str, available: Vec<String>) -> Option<String> {
     let refs: Vec<&str> = available.iter().map(|s| s.as_str()).collect();
-    rivex_http::negotiate::best_match(header, &refs)
+    rivex_utility::Negotiate::best_match(header, &refs)
 }
 
 #[pyfunction]
 fn parse_query_string<'py>(py: Python<'py>, qs: &str) -> PyResult<Bound<'py, PyDict>> {
-    let parsed = rivex_http::parse::parse_query_string(qs);
+    let parsed = rivex_utility::QueryString::parse(qs);
     let dict = PyDict::new_bound(py);
     for (key, values) in parsed {
         if values.len() == 1 {
@@ -3213,7 +3158,7 @@ fn parse_query_string<'py>(py: Python<'py>, qs: &str) -> PyResult<Bound<'py, PyD
 
 #[pyfunction]
 fn parse_bearer_token(authorization: &str) -> Option<String> {
-    rivex_http::parse::parse_bearer_token(authorization)
+    rivex_utility::AuthHeader::parse_bearer(authorization)
 }
 
 #[pyfunction]
@@ -3221,7 +3166,7 @@ fn parse_basic_auth<'py>(
     py: Python<'py>,
     authorization: &str,
 ) -> PyResult<Option<Bound<'py, PyTuple>>> {
-    match rivex_http::parse::parse_basic_auth(authorization) {
+    match rivex_utility::AuthHeader::parse_basic(authorization) {
         Some(creds) => {
             let tuple = PyTuple::new_bound(
                 py,
@@ -3236,7 +3181,7 @@ fn parse_basic_auth<'py>(
 #[pyfunction]
 #[pyo3(signature = (headers, remote_addr=None))]
 fn extract_client_ip(headers: Vec<(String, String)>, remote_addr: Option<&str>) -> String {
-    rivex_http::parse::extract_client_ip(&headers, remote_addr)
+    rivex_utility::ClientIpExtractor::extract(&headers, remote_addr)
 }
 
 #[pyfunction]
@@ -3247,7 +3192,7 @@ fn format_sse_event(
     id: Option<&str>,
     retry: Option<u32>,
 ) -> String {
-    rivex_http::parse::format_sse_event(data, event, id, retry)
+    rivex_utility::SseEvent::format(data, event, id, retry)
 }
 
 // ---------------------------------------------------------------------------
@@ -3256,21 +3201,21 @@ fn format_sse_event(
 
 #[pyfunction]
 fn gzip_compress(py: Python<'_>, data: &[u8]) -> PyResult<PyObject> {
-    rivex_http::compress::gzip_encode(data)
+    rivex_utility::encoding::Encoding::gzip_encode(data)
         .map(|compressed| PyBytes::new_bound(py, &compressed).into())
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }
 
 #[pyfunction]
 fn gzip_decompress(py: Python<'_>, data: &[u8]) -> PyResult<PyObject> {
-    rivex_http::compress::gzip_decode(data)
+    rivex_utility::encoding::Encoding::gzip_decode(data)
         .map(|decompressed| PyBytes::new_bound(py, &decompressed).into())
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }
 
 #[pyfunction]
 fn should_compress(content_type: &str, body_len: usize) -> bool {
-    rivex_http::compress::should_compress(content_type, body_len)
+    rivex_utility::ContentType::should_compress(content_type, body_len)
 }
 
 #[pyfunction]
@@ -3279,7 +3224,7 @@ fn parse_multipart<'py>(
     content_type: &str,
     body: &[u8],
 ) -> PyResult<Bound<'py, PyList>> {
-    let form = rivex_http::multipart::MultipartForm::parse(content_type, body)
+    let form = rivex_http::HttpMultipartForm::parse(content_type, body)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     let items: Vec<Bound<'_, PyDict>> = form
         .fields
@@ -3477,8 +3422,7 @@ fn etag_matches(etag: &str, if_none_match: &str) -> bool {
 
 #[pyfunction]
 fn is_origin_allowed(origin: &str, allowed_origins: Vec<String>) -> bool {
-    let refs: Vec<&str> = allowed_origins.iter().map(|s| s.as_str()).collect();
-    rivex_http::cors::is_origin_allowed(origin, &refs)
+    rivex_utility::cors::CorsUtil::is_origin_allowed(origin, &allowed_origins)
 }
 
 #[pyfunction]
@@ -3494,15 +3438,15 @@ fn build_cors_headers<'py>(
     max_age: u64,
     is_preflight: bool,
 ) -> PyResult<Bound<'py, PyList>> {
-    let config = rivex_http::cors::CorsConfig {
+    let config = rivex_utility::cors::CorsConfig {
         allow_origins,
         allow_methods,
         allow_headers,
         expose_headers,
         allow_credentials,
-        max_age,
+        max_age: max_age as u32,
     };
-    let headers = rivex_http::cors::build_cors_headers(origin, &config, is_preflight);
+    let headers = rivex_utility::cors::CorsUtil::build_headers(origin, &config, is_preflight);
     let items: Vec<Bound<'_, PyTuple>> = headers
         .into_iter()
         .map(|(k, v)| PyTuple::new_bound(py, &[k.to_object(py), v.to_object(py)]))
@@ -3512,12 +3456,12 @@ fn build_cors_headers<'py>(
 
 #[pyfunction]
 fn headers_get(headers: Vec<(String, String)>, name: &str) -> Option<String> {
-    rivex_http::headers::headers_get(&headers, name)
+    rivex_utility::HeadersUtil::get(&headers, name)
 }
 
 #[pyfunction]
 fn headers_get_all(headers: Vec<(String, String)>, name: &str) -> Vec<String> {
-    rivex_http::headers::headers_get_all(&headers, name)
+    rivex_utility::HeadersUtil::get_all(&headers, name)
 }
 
 // ---------------------------------------------------------------------------
@@ -3533,7 +3477,7 @@ fn webhook_verify(
     provider: &str,
     tolerance: u64,
 ) -> PyResult<bool> {
-    rivex_http::crypto::webhook_verify(payload, signature, secret, provider, tolerance)
+    rivex_utility::webhook::WebhookVerifier::verify(payload, signature, secret, provider, tolerance)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e))
 }
 
@@ -3569,7 +3513,7 @@ fn jsonable_encoder_py(
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     let include_set = include.map(|v| v.into_iter().collect::<std::collections::HashSet<_>>());
     let exclude_set = exclude.map(|v| v.into_iter().collect::<std::collections::HashSet<_>>());
-    let result = rivex_http::crypto::jsonable_encoder(&value_json, include_set.as_ref(), exclude_set.as_ref(), exclude_none);
+    let result = rivex_utility::jsonable::Jsonable::encode(&value_json, include_set.as_ref(), exclude_set.as_ref(), exclude_none);
     let result_bytes = serde_json::to_vec(&result)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     json::loads(py, &result_bytes)
@@ -3590,7 +3534,7 @@ fn jsonable_encoder_json(
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("invalid JSON: {}", e)))?;
     let include_set = include.map(|v| v.into_iter().collect::<std::collections::HashSet<_>>());
     let exclude_set = exclude.map(|v| v.into_iter().collect::<std::collections::HashSet<_>>());
-    let result = rivex_http::crypto::jsonable_encoder(&value_json, include_set.as_ref(), exclude_set.as_ref(), exclude_none);
+    let result = rivex_utility::jsonable::Jsonable::encode(&value_json, include_set.as_ref(), exclude_set.as_ref(), exclude_none);
     serde_json::to_string(&result)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("serialization error: {}", e)))
 }
@@ -3609,9 +3553,9 @@ fn generate_asyncapi(
     description: Option<&str>,
     servers: Option<Vec<(String, String, Option<String>)>>,
 ) -> PyResult<PyObject> {
-    let routes: Vec<rivex_asyncapi::WsRoute> = ws_routes
+    let routes: Vec<rivex_extras::asyncapi::WsRoute> = ws_routes
         .into_iter()
-        .map(|(path, summary, desc)| rivex_asyncapi::WsRoute {
+        .map(|(path, summary, desc)| rivex_extras::asyncapi::WsRoute {
             path,
             description: desc,
             summary,
@@ -3619,13 +3563,13 @@ fn generate_asyncapi(
         .collect();
     let svrs = servers.unwrap_or_default()
         .into_iter()
-        .map(|(url, protocol, description)| rivex_asyncapi::Server {
+        .map(|(url, protocol, description)| rivex_extras::asyncapi::Server {
             url,
             protocol,
             description,
         })
         .collect();
-    let spec = rivex_asyncapi::generate_asyncapi(title, version, description, &routes, svrs);
+    let spec = rivex_extras::asyncapi::generate_asyncapi(title, version, description, &routes, svrs);
     let json_bytes = serde_json::to_vec(&spec)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     json::loads(py, &json_bytes)
@@ -3633,7 +3577,7 @@ fn generate_asyncapi(
 
 #[pyfunction]
 fn build_asyncapi_html(asyncapi_url: &str, title: &str) -> String {
-    rivex_asyncapi::build_asyncapi_html(asyncapi_url, title)
+    rivex_extras::asyncapi::build_asyncapi_html(asyncapi_url, title)
 }
 
 // ---------------------------------------------------------------------------
@@ -3719,6 +3663,10 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<hasher::Argon2>()?;
     m.add_class::<hasher::Bcrypt>()?;
     m.add_class::<hasher::PasswordHasherEngine>()?;
+    m.add_function(wrap_pyfunction!(hasher::hash_password, m)?)?;
+    m.add_function(wrap_pyfunction!(hasher::verify_password, m)?)?;
+    m.add_function(wrap_pyfunction!(hasher::hash_bcrypt, m)?)?;
+    m.add_function(wrap_pyfunction!(hasher::hash_argon2, m)?)?;
     // Encoding
     encoding::register(m)?;
     // Cache
@@ -3784,7 +3732,7 @@ fn rivex_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     openapi_bridge::register(m)?;
     // Rate limiting (token bucket + sliding window)
     rate_limiter::register(m)?;
-    // Framework constants (HttpMethod, MediaType, Header, ErrorCode, regex matchers)
+    // Framework constants (HTTPMethod, MediaType, Header, ErrorCode, regex matchers)
     constants::register(m)?;
     Ok(())
 }

@@ -3,7 +3,7 @@
 //! Provides native-Rust constant classes that mirror the Python
 //! `rivex.constants` hierarchy:
 //!
-//! - [`RivexHttpMethod`]  — HTTP verb strings
+//! - [`RivexHTTPMethod`]  — HTTP verb strings
 //! - [`RivexMediaType`]   — MIME type strings
 //! - [`RivexHeader`]      — canonical lowercase header names
 //! - [`RivexErrorCode`]   — error code strings + HTTP status ints
@@ -74,7 +74,7 @@ static SQLI_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 // ---------------------------------------------------------------------------
-// RivexHttpMethod
+// RivexHTTPMethod
 // ---------------------------------------------------------------------------
 
 /// Canonical HTTP verb strings.
@@ -83,13 +83,13 @@ static SQLI_RE: LazyLock<Regex> = LazyLock::new(|| {
 ///
 /// Example::
 ///
-///     from rivex_core import RivexHttpMethod
-///     print(RivexHttpMethod.GET)   # "GET"
-#[pyclass(name = "RivexHttpMethod")]
-pub struct RivexHttpMethod;
+///     from rivex_core import RivexHTTPMethod
+///     print(RivexHTTPMethod.GET)   # "GET"
+#[pyclass(name = "RivexHTTPMethod")]
+pub struct RivexHTTPMethod;
 
 #[pymethods]
-impl RivexHttpMethod {
+impl RivexHTTPMethod {
     #[classattr]
     const GET: &'static str = "GET";
     #[classattr]
@@ -151,13 +151,13 @@ impl RivexHttpMethod {
     }
 
     fn __repr__(&self) -> &'static str {
-        "RivexHttpMethod"
+        "RivexHTTPMethod"
     }
 }
 
-impl ConstantTrait for RivexHttpMethod {
+impl ConstantTrait for RivexHTTPMethod {
     fn kind(&self) -> &'static str {
-        "RivexHttpMethod"
+        "RivexHTTPMethod"
     }
 }
 
@@ -684,7 +684,7 @@ impl ConstantTrait for RivexInjectionRegex {
 
 /// Register all constant classes with the `rivex_core` Python module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<RivexHttpMethod>()?;
+    m.add_class::<RivexHTTPMethod>()?;
     m.add_class::<RivexMediaType>()?;
     m.add_class::<RivexHeader>()?;
     m.add_class::<RivexErrorCode>()?;
@@ -706,25 +706,25 @@ mod tests {
 
     #[test]
     fn test_http_method_parse() {
-        assert_eq!(RivexHttpMethod::parse("get"), Some("GET"));
-        assert_eq!(RivexHttpMethod::parse("DELETE"), Some("DELETE"));
-        assert_eq!(RivexHttpMethod::parse("query"), Some("QUERY"));
-        assert_eq!(RivexHttpMethod::parse("TRACE"), Some("TRACE"));
-        assert_eq!(RivexHttpMethod::parse("CONNECT"), Some("CONNECT"));
-        assert_eq!(RivexHttpMethod::parse("UNKNOWN"), None);
+        assert_eq!(RivexHTTPMethod::parse("get"), Some("GET"));
+        assert_eq!(RivexHTTPMethod::parse("DELETE"), Some("DELETE"));
+        assert_eq!(RivexHTTPMethod::parse("query"), Some("QUERY"));
+        assert_eq!(RivexHTTPMethod::parse("TRACE"), Some("TRACE"));
+        assert_eq!(RivexHTTPMethod::parse("CONNECT"), Some("CONNECT"));
+        assert_eq!(RivexHTTPMethod::parse("UNKNOWN"), None);
     }
 
     #[test]
     fn test_http_method_is_mutating() {
-        assert!(RivexHttpMethod::is_mutating("POST"));
-        assert!(RivexHttpMethod::is_mutating("DELETE"));
-        assert!(!RivexHttpMethod::is_mutating("GET"));
-        assert!(!RivexHttpMethod::is_mutating("HEAD"));
+        assert!(RivexHTTPMethod::is_mutating("POST"));
+        assert!(RivexHTTPMethod::is_mutating("DELETE"));
+        assert!(!RivexHTTPMethod::is_mutating("GET"));
+        assert!(!RivexHTTPMethod::is_mutating("HEAD"));
         // QUERY is safe/idempotent — must NOT be mutating
-        assert!(!RivexHttpMethod::is_mutating("QUERY"));
+        assert!(!RivexHTTPMethod::is_mutating("QUERY"));
         // TRACE and CONNECT are not body-carrying in normal usage
-        assert!(!RivexHttpMethod::is_mutating("TRACE"));
-        assert!(!RivexHttpMethod::is_mutating("CONNECT"));
+        assert!(!RivexHTTPMethod::is_mutating("TRACE"));
+        assert!(!RivexHTTPMethod::is_mutating("CONNECT"));
     }
 
     #[test]

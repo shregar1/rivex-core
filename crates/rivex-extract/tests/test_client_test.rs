@@ -19,9 +19,9 @@ struct AppState {
     db_name: String,
 }
 
-async fn get_user(Path(id): Path<u64>, State(state): State<AppState>) -> Result<JsonResponse<User>, ApiError> {
+async fn get_user(Path(id): Path<u64>, State(state): State<AppState>) -> Result<JsonResponse<User>, APIError> {
     if id == 0 {
-        return Err(ApiError::NotFound("User not found".into()));
+        return Err(APIError::NotFound("User not found".into()));
     }
     Ok(JsonResponse(User {
         id,
@@ -49,7 +49,7 @@ async fn test_in_process_client_and_error_handling() {
     let client = TestClient::new(get_handler);
 
     // Test successful extraction & state injection
-    let req = rivex_http::RivexRequest::new(
+    let req = rivex_http::Request::new(
         rivex_http::Method::GET,
         "/users/10".parse().unwrap(),
         rivex_http::HeaderMap::new(),

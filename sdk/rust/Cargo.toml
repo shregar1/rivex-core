@@ -10,14 +10,11 @@ categories = ["web-programming::http-server"]
 
 [dependencies]
 rivex-http = { workspace = true }
-rivex-routing = { workspace = true }
+rivex-extras = { workspace = true }
 rivex-middleware = { workspace = true }
 rivex-ws = { workspace = true }
 rivex-server = { workspace = true }
 rivex-extract = { workspace = true }
-rivex-macros = { workspace = true }
-rivex-openapi = { workspace = true }
-rivex-asyncapi = { workspace = true }
 rivex-protocols = { workspace = true }
 
 # Re-export key types for convenience

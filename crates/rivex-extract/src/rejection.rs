@@ -1,6 +1,6 @@
 //! Rejection types — what extractors return when they fail.
 
-use rivex_http::{RivexResponse, StatusCode};
+use rivex_http::{Response, StatusCode};
 use crate::response::into_response::IntoResponse;
 
 /// The kind of rejection.
@@ -24,7 +24,7 @@ pub enum RejectionKind {
     Custom(StatusCode, String),
 }
 
-/// A rejection returned by an extractor, convertible to `RivexResponse`.
+/// A rejection returned by an extractor, convertible to `Response`.
 #[derive(Debug)]
 pub struct Rejection {
     pub kind: RejectionKind,
@@ -84,7 +84,7 @@ impl Rejection {
 }
 
 impl IntoResponse for Rejection {
-    fn into_response(self) -> RivexResponse {
-        RivexResponse::error(self.status(), self.message())
+    fn into_response(self) -> Response {
+        Response::error(self.status(), self.message())
     }
 }

@@ -1,6 +1,6 @@
 //! `TypedHeader<T>` — extract a typed HTTP header value.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use std::sync::Arc;
 use crate::{extract::FromRequest, rejection::Rejection};
 
@@ -44,7 +44,7 @@ impl<T: Header + Send> FromRequest for TypedHeader<T> {
     type Rejection = Rejection;
 
     async fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         _state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         let name = T::name();

@@ -4,24 +4,24 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
-pub struct MqttMessage {
+pub struct MQTTMessage {
     pub topic: String,
     pub payload: Vec<u8>,
     pub qos: u8,
 }
 
-pub struct MqttWsBridge {
-    subscribers: Arc<Mutex<HashMap<String, Vec<tokio::sync::mpsc::UnboundedSender<MqttMessage>>>>>,
+pub struct MQTTWsBridge {
+    subscribers: Arc<Mutex<HashMap<String, Vec<tokio::sync::mpsc::UnboundedSender<MQTTMessage>>>>>,
 }
 
-impl MqttWsBridge {
+impl MQTTWsBridge {
     pub fn new() -> Self {
         Self {
             subscribers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    pub fn subscribe(&self, topic: &str) -> tokio::sync::mpsc::UnboundedReceiver<MqttMessage> {
+    pub fn subscribe(&self, topic: &str) -> tokio::sync::mpsc::UnboundedReceiver<MQTTMessage> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut subs = self.subscribers.lock().unwrap();
         subs.entry(topic.to_string()).or_default().push(tx);
@@ -29,7 +29,7 @@ impl MqttWsBridge {
     }
 
     pub fn publish(&self, topic: &str, payload: Vec<u8>, qos: u8) {
-        let msg = MqttMessage {
+        let msg = MQTTMessage {
             topic: topic.to_string(),
             payload,
             qos,
@@ -41,7 +41,7 @@ impl MqttWsBridge {
     }
 }
 
-impl Default for MqttWsBridge {
+impl Default for MQTTWsBridge {
     fn default() -> Self {
         Self::new()
     }

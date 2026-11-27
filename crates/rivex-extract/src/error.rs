@@ -1,11 +1,11 @@
 //! Error handling and status mapping for Rivex APIs.
 
-use rivex_http::{RivexResponse, StatusCode};
+use rivex_http::{Response, StatusCode};
 use crate::response::into_response::IntoResponse;
 
 /// Standard API error type for Rivex applications.
 #[derive(Debug)]
-pub enum ApiError {
+pub enum APIError {
     NotFound(String),
     BadRequest(String),
     Unauthorized(String),
@@ -16,7 +16,7 @@ pub enum ApiError {
     Custom(StatusCode, String),
 }
 
-impl std::fmt::Display for ApiError {
+impl std::fmt::Display for APIError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound(msg) => write!(f, "Not Found: {}", msg),
@@ -31,10 +31,10 @@ impl std::fmt::Display for ApiError {
     }
 }
 
-impl std::error::Error for ApiError {}
+impl std::error::Error for APIError {}
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> RivexResponse {
+impl IntoResponse for APIError {
+    fn into_response(self) -> Response {
         let (status, msg) = match self {
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
@@ -45,6 +45,6 @@ impl IntoResponse for ApiError {
             Self::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
             Self::Custom(status, msg) => (status, msg),
         };
-        RivexResponse::error(status, &msg)
+        Response::error(status, &msg)
     }
 }

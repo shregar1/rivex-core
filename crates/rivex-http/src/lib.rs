@@ -1,51 +1,55 @@
-pub mod compress;
-pub mod cookie;
-pub mod cors;
-pub mod crypto;
-pub mod date_header;
+pub mod abstraction;
+pub mod data_structure;
 pub mod embedded;
-pub mod exceptions;
 pub mod feeds;
-pub mod headers;
 pub mod metrics;
-pub mod multipart;
-pub mod negotiate;
-pub mod parse;
 pub mod platform;
-pub mod platform_metrics;
+pub mod parse;
 pub mod request;
 pub mod response;
 pub mod staticfile;
 
-pub use cookie::{parse_cookies, SetCookie};
-pub use cors::CorsConfig;
-pub use exceptions::{
-    BadRequestException, BaseException, ConcurrencyConflictException,
-    ConnectionFailureException, ConflictException, ConstraintViolationException,
-    DatabaseTimeoutException, DuplicateKeyException, ForbiddenException,
-    InternalServerException, NotFoundException, RivexException, TimeoutException,
-    UnauthenticatedException, UnauthorizedException, UnprocessableEntityException,
-    ValidationErrorItem,
+pub use abstraction::HTTPTrait;
+pub use data_structure::cookie::Cookie;
+pub use data_structure::{
+    Body, Cache, DateHeader, DateHeaderBuilder, Form, FormField, Header, IncomingMultipart,
+    IncomingMultipartBuilder, MultipartParseError, Negotiate, NegotiateBuilder,
+    OutgoingMultipart, OutgoingMultipartBuilder, OutgoingPart, PathParam, QueryParam, Url,
 };
-pub use date_header::DateHeader;
-pub use embedded::{render_docs_html, render_health_html, render_redoc_html};
-pub use parse::CoercedValue;
-pub use platform_metrics::{
-    global as platform_metrics, AdapterInfo, AdapterRegistry, EwmaQuantiles, GrpcMetrics,
-    GrpcMetricsSnapshot, PlatformMetrics, RouteMetrics, RouteMetricsSnapshot, WebrtcMetrics,
-    WebrtcMetricsSnapshot, WsMetrics, WsMetricsSnapshot,
-};
-pub use request::RivexRequest;
-pub use response::RivexResponse;
+pub use rivex_utility::{Negotiate as NegotiateUtil, Negotiate as NegotiateParse};
 pub use staticfile::{mime_from_path, read_file, resolve_static_path};
-pub use crypto::{
-    jsonable_encoder,
-    webhook_verify, webhook_verify_generic, webhook_verify_github, webhook_verify_stripe,
+
+/// Backwards-compatible alias. The runtime type lives in
+/// `data_structure::multipart::incoming::MultipartForm`; the
+/// historical name `HttpMultipartForm` is preserved for callers
+/// that still reference it.
+pub use data_structure::multipart::incoming::MultipartForm as HttpMultipartForm;
+
+// Re-exports from `rivex-utility` (the cors/ and crypto/ modules
+// that used to live here have moved there).
+pub use rivex_utility::cors::{CorsConfig, CorsUtil};
+pub use rivex_utility::encoding::Encoding;
+pub use rivex_utility::jsonable::Jsonable;
+pub use rivex_utility::webhook::WebhookVerifier;
+
+// HTTP exception types live in the `rivex-exception` crate
+// (consume via `use rivex_exception::*;`).
+pub use embedded::{render_docs_html, render_health_html, render_redoc_html};
+pub use rivex_utility::coerce::CoercedValue;
+pub use rivex_utility::metric::PlatformMetrics as PlatformMetricsType;
+pub use rivex_utility::metric::{global, reset};
+pub use rivex_utility::metric::{
+    AdapterInfo, AdapterRegistry, EwmaQuantiles, GRPCMethodSnapshot, GRPCMetrics,
+    GRPCMetricsSnapshot, PlatformMetrics as PlatformMetricsAlias, RouteMetrics,
+    RouteMetricsSnapshot, WebrtcMetrics, WebrtcMetricsSnapshot, WebrtcPeerSnapshot,
+    WsMetrics, WsMetricsSnapshot,
 };
+pub use request::Request;
+pub use response::Response;
 
 pub use bytes::Bytes;
 pub use http::header::{self, HeaderMap, HeaderName, HeaderValue};
-pub use http::{Method, StatusCode, Uri};
+pub use http::{Method, StatusCode, Uri, Uri as URI};
 
 use std::future::Future;
 use std::pin::Pin;

@@ -1,20 +1,16 @@
-//! Idempotency middleware.
-//!
-//! Reads the ``Idempotency-Key`` header on mutating requests.
-//! The first request with a given key is dispatched normally;
-//! the response (status + headers + body) is stored in the cache
-//! under ``idempotency:<key>`` for ``ttl_seconds``. Subsequent
-//! requests with the same key short-circuit with the cached
-//! response, including the original status code.
-//!
-//! Mirrors ``lattice.middleware.idempotency`` (Python side
-//! supplements the Rust middle with the cache adapter; the
-//! framework already has the cache backend wired up via
-//! ``data::caching``).
+//! Idempotency trait interfaces and abstractions.
 
+
+/// Trait for idempotency middleware components.
+pub trait IdempotencyMiddlewareTrait: MiddlewareTrait {
+    /// Identifies the idempotency variant (e.g. "idempotency").
+    fn idempotency_kind(&self) -> &'static str;
+}
+
+use crate::abstraction::MiddlewareTrait;
 use crate::pipeline::{Middleware, Next};
 use bytes::Bytes;
-use rivex_http::{BoxFuture, HeaderValue, RivexRequest, RivexResponse, StatusCode};
+use rivex_http::{BoxFuture, HeaderValue, Request, Response, StatusCode};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -105,12 +101,24 @@ impl Default for IdempotencyMiddleware {
     }
 }
 
+impl MiddlewareTrait for IdempotencyMiddleware {
+    fn middleware_kind(&self) -> &'static str {
+        "idempotency"
+    }
+}
+
+impl IdempotencyMiddlewareTrait for IdempotencyMiddleware {
+    fn idempotency_kind(&self) -> &'static str {
+        "idempotency"
+    }
+}
+
 impl Middleware for IdempotencyMiddleware {
     fn process<'a>(
         &'a self,
-        request: RivexRequest,
+        request: Request,
         next: Next<'a>,
-    ) -> BoxFuture<'a, RivexResponse> {
+    ) -> BoxFuture<'a, Response> {
         let method = request.method.clone();
         let is_mutating = self.config.mutating_methods.contains(&method);
         let key_header = self.config.key_header.clone();
@@ -137,7 +145,7 @@ impl Middleware for IdempotencyMiddleware {
 
             // Hit the cache.
             if let Some(cached) = cache.read().unwrap().get(&key).cloned() {
-                let mut resp = RivexResponse::new(cached.status).with_body(cached.body);
+                let mut resp = Response::new(cached.status).with_body(cached.body);
                 // Restore the cached headers so the downstream
                 // client can tell it was a replay (Idempotency-Replayed: true).
                 resp.headers.insert(
@@ -182,20 +190,20 @@ mod tests {
     use super::*;
     use crate::pipeline::Next;
 
-    fn make_request(method: http::Method, key: Option<&str>) -> RivexRequest {
+    fn make_request(method: http::Method, key: Option<&str>) -> Request {
         use http::HeaderMap;
         let mut headers = HeaderMap::new();
         if let Some(k) = key {
             headers.insert("Idempotency-Key", HeaderValue::from_str(k).unwrap());
         }
-        RivexRequest::new(method, "/test".parse().unwrap(), headers, Bytes::new())
+        Request::new(method, "/test".parse().unwrap(), headers, Bytes::new())
     }
 
-    fn endpoint() -> impl Fn(RivexRequest) -> rivex_http::BoxFuture<'static, RivexResponse>
+    fn endpoint() -> impl Fn(Request) -> rivex_http::BoxFuture<'static, Response>
     {
         |_| {
             Box::pin(async {
-                RivexResponse::new(StatusCode::CREATED)
+                Response::new(StatusCode::CREATED)
                     .with_body(Bytes::from_static(b"{\"ok\":true}"))
             })
         }
@@ -229,12 +237,12 @@ mod tests {
     #[tokio::test]
     async fn five_hundred_is_not_cached() {
         let mw = IdempotencyMiddleware::new();
-        let err_endpoint = |_: RivexRequest| {
+        let err_endpoint = |_: Request| {
             Box::pin(async {
-                RivexResponse::new(StatusCode::INTERNAL_SERVER_ERROR)
+                Response::new(StatusCode::INTERNAL_SERVER_ERROR)
                     .with_body(Bytes::from_static(b"oops"))
             })
-                as rivex_http::BoxFuture<'static, RivexResponse>
+                as rivex_http::BoxFuture<'static, Response>
         };
         let req1 = make_request(http::Method::POST, Some("retry-me"));
         let resp1 = mw.process(req1, Next::new(&[], &err_endpoint)).await;

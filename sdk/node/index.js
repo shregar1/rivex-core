@@ -22,7 +22,7 @@ function loadNative() {
   const arch = process.arch;
   const key = platform === 'win32' ? 'win32-x64-msvc'
     : platform === 'darwin' ? `darwin-${arch}`
-    : `linux-${arch}-gnu`;
+      : `linux-${arch}-gnu`;
 
   const filename = triples[key];
   if (!filename) {
@@ -107,7 +107,7 @@ module.exports = {
 
   // HTTP utilities
   parseCookies: native.parseCookies,
-  buildSetCookie: native.buildSetCookie,
+  buildCookie: native.buildCookie,
   parseAccept: native.parseAccept,
   bestMatch: native.bestMatch,
   formatSSEEvent: native.formatSSEEvent,

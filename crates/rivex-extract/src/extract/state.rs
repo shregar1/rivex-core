@@ -1,6 +1,6 @@
 //! `State<T>` — access shared application state from handlers.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use std::sync::Arc;
 use crate::{extract::FromRequest, rejection::Rejection};
 
@@ -31,7 +31,7 @@ impl<T: Clone + Send + Sync + 'static> FromRequest for State<T> {
     type Rejection = Rejection;
 
     async fn from_request(
-        _req: &RivexRequest,
+        _req: &Request,
         state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         state
@@ -51,14 +51,14 @@ impl<T: Clone + Send + Sync + 'static> FromRequest for State<T> {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use http::{HeaderMap, Method, Uri};
+    use http::{HeaderMap, Method, URI};
 
     #[derive(Clone, Debug, PartialEq)]
     struct MyState { value: u32 }
 
     #[tokio::test]
     async fn extracts_state() {
-        let req = RivexRequest::new(Method::GET, "/".parse::<Uri>().unwrap(), HeaderMap::new(), Bytes::new());
+        let req = Request::new(Method::GET, "/".parse::<URI>().unwrap(), HeaderMap::new(), Bytes::new());
         let state: Arc<dyn std::any::Any + Send + Sync> = Arc::new(MyState { value: 42 });
         let State(s) = State::<MyState>::from_request(&req, &state).await.unwrap();
         assert_eq!(s.value, 42);
@@ -66,7 +66,7 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_state_type_rejected() {
-        let req = RivexRequest::new(Method::GET, "/".parse::<Uri>().unwrap(), HeaderMap::new(), Bytes::new());
+        let req = Request::new(Method::GET, "/".parse::<URI>().unwrap(), HeaderMap::new(), Bytes::new());
         let state: Arc<dyn std::any::Any + Send + Sync> = Arc::new(String::from("not MyState"));
         assert!(State::<MyState>::from_request(&req, &state).await.is_err());
     }

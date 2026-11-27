@@ -1,11 +1,10 @@
 use bytes::Bytes;
-use http::Request;
 use http_body::Body;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use rivex_http::{
-    BoxFuture, HeaderMap, HeaderName, HeaderValue, Method, RivexRequest, RivexResponse, StatusCode,
-    Uri,
+    BoxFuture, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
+    URI,
 };
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -13,10 +12,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-pub type HandlerFn = Arc<dyn Fn(RivexRequest) -> BoxFuture<'static, HandlerResponse> + Send + Sync>;
+pub type HandlerFn = Arc<dyn Fn(Request) -> BoxFuture<'static, HandlerResponse> + Send + Sync>;
 
 pub enum HandlerResponse {
-    Full(RivexResponse),
+    Full(Response),
     Stream {
         status: StatusCode,
         headers: HeaderMap,
@@ -24,23 +23,19 @@ pub enum HandlerResponse {
     },
 }
 
-impl From<RivexResponse> for HandlerResponse {
-    fn from(r: RivexResponse) -> Self {
+impl From<Response> for HandlerResponse {
+    fn from(r: Response) -> Self {
         HandlerResponse::Full(r)
     }
 }
 
 impl HandlerResponse {
-    pub fn into_full(self) -> RivexResponse {
+    pub fn into_full(self) -> Response {
         match self {
             HandlerResponse::Full(r) => r,
             HandlerResponse::Stream {
                 status, headers, ..
-            } => RivexResponse {
-                status,
-                headers,
-                body: Bytes::new(),
-            },
+            } => Response::from_parts(status, headers, Bytes::new()),
         }
     }
 }
@@ -90,7 +85,7 @@ impl Clone for ResponseBody {
 /// `http_body::Body` adapter for the const-route fast path. Emits
 /// the pre-built body bytes in a single data frame. Used by the
 /// listener to avoid the per-request allocation of building a
-/// `RivexResponse` and copying headers.
+/// `Response` and copying headers.
 #[derive(Clone)]
 pub struct ConstBody(pub Bytes);
 
@@ -150,9 +145,9 @@ impl http_body::Body for ResponseBody {
 }
 
 pub(crate) async fn hyper_to_rivex_request(
-    req: Request<Incoming>,
+    req: http::Request<Incoming>,
     remote_addr: SocketAddr,
-) -> RivexRequest {
+) -> Request {
     let method = convert_method(req.method());
     let uri = convert_uri(req.uri());
     let headers = convert_headers(req.headers());
@@ -168,7 +163,7 @@ pub(crate) async fn hyper_to_rivex_request(
             .unwrap_or_default()
     };
 
-    RivexRequest::new(method, uri, headers, body).with_remote_addr(remote_addr)
+    Request::new(method, uri, headers, body).with_remote_addr(remote_addr)
 }
 
 pub(crate) fn handler_response_to_hyper(
@@ -234,10 +229,10 @@ fn convert_method(m: &hyper::Method) -> Method {
     }
 }
 
-fn convert_uri(u: &hyper::Uri) -> Uri {
+fn convert_uri(u: &http::Uri) -> URI {
     u.to_string()
         .parse()
-        .unwrap_or_else(|_| Uri::from_static("/"))
+        .unwrap_or_else(|_| URI::from_static("/"))
 }
 
 fn convert_headers(h: &hyper::HeaderMap) -> HeaderMap {

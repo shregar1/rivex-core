@@ -1,27 +1,27 @@
-use rivex_http::{BoxFuture, RivexRequest, RivexResponse};
+use rivex_http::{BoxFuture, Request, Response};
 use std::sync::Arc;
 
 pub use rivex_http::BoxFuture as FutureBox;
 
 pub trait Middleware: Send + Sync + 'static {
-    fn process<'a>(&'a self, request: RivexRequest, next: Next<'a>)
-        -> BoxFuture<'a, RivexResponse>;
+    fn process<'a>(&'a self, request: Request, next: Next<'a>)
+        -> BoxFuture<'a, Response>;
 }
 
 pub struct Next<'a> {
     stack: &'a [Arc<dyn Middleware>],
-    endpoint: &'a (dyn Fn(RivexRequest) -> BoxFuture<'static, RivexResponse> + Send + Sync),
+    endpoint: &'a (dyn Fn(Request) -> BoxFuture<'static, Response> + Send + Sync),
 }
 
 impl<'a> Next<'a> {
     pub fn new(
         stack: &'a [Arc<dyn Middleware>],
-        endpoint: &'a (dyn Fn(RivexRequest) -> BoxFuture<'static, RivexResponse> + Send + Sync),
+        endpoint: &'a (dyn Fn(Request) -> BoxFuture<'static, Response> + Send + Sync),
     ) -> Self {
         Self { stack, endpoint }
     }
 
-    pub fn run(self, request: RivexRequest) -> BoxFuture<'a, RivexResponse> {
+    pub fn run(self, request: Request) -> BoxFuture<'a, Response> {
         if let Some((current, rest)) = self.stack.split_first() {
             let next = Next {
                 stack: rest,
@@ -64,9 +64,9 @@ impl Pipeline {
 
     pub fn execute<'a>(
         &'a self,
-        request: RivexRequest,
-        endpoint: &'a (dyn Fn(RivexRequest) -> BoxFuture<'static, RivexResponse> + Send + Sync),
-    ) -> BoxFuture<'a, RivexResponse> {
+        request: Request,
+        endpoint: &'a (dyn Fn(Request) -> BoxFuture<'static, Response> + Send + Sync),
+    ) -> BoxFuture<'a, Response> {
         let next = Next::new(&self.middleware, endpoint);
         next.run(request)
     }
@@ -89,19 +89,19 @@ impl Default for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rivex_http::{Bytes, HeaderValue, Method, RivexRequest, RivexResponse, StatusCode, Uri};
+    use rivex_http::{Bytes, HeaderValue, Method, Request, Response, StatusCode, URI};
 
-    fn test_request() -> RivexRequest {
-        RivexRequest::new(
+    fn test_request() -> Request {
+        Request::new(
             Method::GET,
-            Uri::from_static("/test"),
+            URI::from_static("/test"),
             Default::default(),
             Bytes::new(),
         )
     }
 
-    fn test_endpoint() -> impl Fn(RivexRequest) -> BoxFuture<'static, RivexResponse> + Send + Sync {
-        |_req| Box::pin(async { RivexResponse::new(StatusCode::OK).with_body("ok") })
+    fn test_endpoint() -> impl Fn(Request) -> BoxFuture<'static, Response> + Send + Sync {
+        |_req| Box::pin(async { Response::new(StatusCode::OK).with_body("ok") })
     }
 
     struct AddHeaderMiddleware {
@@ -112,9 +112,9 @@ mod tests {
     impl Middleware for AddHeaderMiddleware {
         fn process<'a>(
             &'a self,
-            request: RivexRequest,
+            request: Request,
             next: Next<'a>,
-        ) -> BoxFuture<'a, RivexResponse> {
+        ) -> BoxFuture<'a, Response> {
             Box::pin(async move {
                 let mut resp = next.run(request).await;
                 resp.headers

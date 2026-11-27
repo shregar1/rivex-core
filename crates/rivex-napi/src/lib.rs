@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rivex_http::{
-    BoxFuture, Bytes, HeaderName, HeaderValue, RivexRequest, RivexResponse, StatusCode,
+    BoxFuture, Bytes, HeaderName, HeaderValue, Request, Response, StatusCode,
 };
-use rivex_routing::convert_path_pattern;
+use rivex_extras::routing::convert_path_pattern;
 use rivex_server::{HandlerFn, HandlerResponse, Server, ServerConfig};
 
 // ---------------------------------------------------------------------------
@@ -143,13 +143,13 @@ impl RivexServer {
 
 /// Build a `HandlerFn` that forwards every request to the JS world via a
 /// `ThreadsafeFunction`, awaits the (possibly async) JS result, and converts
-/// it back into a `RivexResponse`.
+/// it back into a `Response`.
 fn make_napi_handler(
     tsfn: Arc<ThreadsafeFunction<JsRequestData, ErrorStrategy::Fatal>>,
     _status_code: u16,
 ) -> HandlerFn {
     Arc::new(
-        move |request: RivexRequest| -> BoxFuture<'static, HandlerResponse> {
+        move |request: Request| -> BoxFuture<'static, HandlerResponse> {
             let tsfn = Arc::clone(&tsfn);
             Box::pin(async move {
                 let js_request = rivex_request_to_js(&request);
@@ -165,12 +165,12 @@ fn make_napi_handler(
                         }
                         Err(e) => {
                             eprintln!("JS handler error: {}", e);
-                            HandlerResponse::Full(RivexResponse::internal_error())
+                            HandlerResponse::Full(Response::internal_error())
                         }
                     },
                     Err(e) => {
                         eprintln!("NAPI call error: {}", e);
-                        HandlerResponse::Full(RivexResponse::internal_error())
+                        HandlerResponse::Full(Response::internal_error())
                     }
                 }
             })
@@ -182,8 +182,8 @@ fn make_napi_handler(
 // Conversion helpers
 // ---------------------------------------------------------------------------
 
-/// Map a Rust `RivexRequest` into the JS-compatible struct.
-fn rivex_request_to_js(request: &RivexRequest) -> JsRequestData {
+/// Map a Rust `Request` into the JS-compatible struct.
+fn rivex_request_to_js(request: &Request) -> JsRequestData {
     JsRequestData {
         method: request.method.to_string(),
         path: request.path().to_string(),
@@ -203,8 +203,8 @@ fn rivex_request_to_js(request: &RivexRequest) -> JsRequestData {
     }
 }
 
-/// Map a JS response object back to a `RivexResponse`.
-fn js_response_to_rivex(data: JsResponseData) -> RivexResponse {
+/// Map a JS response object back to a `Response`.
+fn js_response_to_rivex(data: JsResponseData) -> Response {
     let status_code = data.status.unwrap_or(200);
     let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
 
@@ -218,7 +218,7 @@ fn js_response_to_rivex(data: JsResponseData) -> RivexResponse {
         Bytes::new()
     };
 
-    let mut response = RivexResponse::new(status).with_body(body);
+    let mut response = Response::new(status).with_body(body);
 
     if let Some(headers) = data.headers {
         for header in headers {
@@ -253,7 +253,7 @@ pub fn parse_cookies(header: String) -> HashMap<String, String> {
 }
 
 #[napi(object)]
-pub struct SetCookieOptions {
+pub struct CookieOptions {
     pub max_age: Option<i64>,
     pub expires: Option<i64>,
     pub path: Option<String>,
@@ -264,8 +264,8 @@ pub struct SetCookieOptions {
 }
 
 #[napi]
-pub fn build_set_cookie(name: String, value: String, options: Option<SetCookieOptions>) -> String {
-    let mut cookie = rivex_http::SetCookie::new(&name, &value);
+pub fn build_set_cookie(name: String, value: String, options: Option<CookieOptions>) -> String {
+    let mut cookie = rivex_http::Cookie::new(&name, &value);
     if let Some(opts) = options {
         if let Some(ma) = opts.max_age {
             cookie = cookie.max_age(ma);
@@ -511,13 +511,13 @@ pub fn render_health_html(
 
 #[napi]
 pub fn match_path(pattern: String, path: String) -> Option<HashMap<String, serde_json::Value>> {
-    rivex_routing::match_path(&pattern, &path).map(|m| {
+    rivex_extras::routing::match_path(&pattern, &path).map(|m| {
         m.into_iter()
             .map(|(k, v)| {
                 let val = match v {
-                    rivex_routing::MatchValue::Int(i) => serde_json::Value::from(i),
-                    rivex_routing::MatchValue::Float(f) => serde_json::json!(f),
-                    rivex_routing::MatchValue::Str(s) => serde_json::Value::from(s),
+                    rivex_extras::routing::MatchValue::Int(i) => serde_json::Value::from(i),
+                    rivex_extras::routing::MatchValue::Float(f) => serde_json::json!(f),
+                    rivex_extras::routing::MatchValue::Str(s) => serde_json::Value::from(s),
                 };
                 (k, val)
             })
@@ -533,16 +533,16 @@ pub struct TypeConstraintInfo {
 
 #[napi]
 pub fn extract_type_constraints(path: String) -> HashMap<String, TypeConstraintInfo> {
-    rivex_routing::extract_type_constraints(&path)
+    rivex_extras::routing::extract_type_constraints(&path)
         .into_iter()
         .map(|(name, tc)| {
             let (kind, pattern) = match &tc {
-                rivex_routing::TypeConstraint::Int => ("int", None),
-                rivex_routing::TypeConstraint::Float => ("float", None),
-                rivex_routing::TypeConstraint::Uuid => ("uuid", None),
-                rivex_routing::TypeConstraint::Str => ("str", None),
-                rivex_routing::TypeConstraint::Path => ("path", None),
-                rivex_routing::TypeConstraint::Re(p) => ("re", Some(p.clone())),
+                rivex_extras::routing::TypeConstraint::Int => ("int", None),
+                rivex_extras::routing::TypeConstraint::Float => ("float", None),
+                rivex_extras::routing::TypeConstraint::Uuid => ("uuid", None),
+                rivex_extras::routing::TypeConstraint::Str => ("str", None),
+                rivex_extras::routing::TypeConstraint::Path => ("path", None),
+                rivex_extras::routing::TypeConstraint::Re(p) => ("re", Some(p.clone())),
             };
             (
                 name,
@@ -560,21 +560,21 @@ pub fn validate_path_params(
     params: HashMap<String, String>,
     constraints: HashMap<String, TypeConstraintInfo>,
 ) -> bool {
-    let tc_map: HashMap<String, rivex_routing::TypeConstraint> = constraints
+    let tc_map: HashMap<String, rivex_extras::routing::TypeConstraint> = constraints
         .into_iter()
         .map(|(name, info)| {
             let tc = match info.kind.as_str() {
-                "int" => rivex_routing::TypeConstraint::Int,
-                "float" => rivex_routing::TypeConstraint::Float,
-                "uuid" => rivex_routing::TypeConstraint::Uuid,
-                "path" => rivex_routing::TypeConstraint::Path,
-                "re" => rivex_routing::TypeConstraint::Re(info.pattern.unwrap_or_default()),
-                _ => rivex_routing::TypeConstraint::Str,
+                "int" => rivex_extras::routing::TypeConstraint::Int,
+                "float" => rivex_extras::routing::TypeConstraint::Float,
+                "uuid" => rivex_extras::routing::TypeConstraint::Uuid,
+                "path" => rivex_extras::routing::TypeConstraint::Path,
+                "re" => rivex_extras::routing::TypeConstraint::Re(info.pattern.unwrap_or_default()),
+                _ => rivex_extras::routing::TypeConstraint::Str,
             };
             (name, tc)
         })
         .collect();
-    rivex_routing::validate_path_params(&params, &tc_map)
+    rivex_extras::routing::validate_path_params(&params, &tc_map)
 }
 
 // ---------------------------------------------------------------------------
@@ -583,41 +583,41 @@ pub fn validate_path_params(
 
 #[napi]
 pub fn jwt_encode(payload_json: String, secret: String, expires_in: Option<i64>) -> Result<String> {
-    rivex_http::crypto::jwt_encode(&payload_json, &secret, expires_in.map(|v| v as u64))
+    rivex_utility::jwt::JwtUtil::encode(&payload_json, &secret, expires_in.map(|v| v as u64))
         .map_err(|e| Error::from_reason(e.to_string()))
 }
 
 #[napi]
 pub fn jwt_decode(token: String, secret: String, verify: Option<bool>) -> Result<String> {
-    rivex_http::crypto::jwt_decode(&token, &secret, verify.unwrap_or(true)).map_err(|e| match e {
-        rivex_http::crypto::JwtError::ExpiredToken => Error::from_reason("expired"),
+    rivex_utility::jwt::JwtUtil::decode(&token, &secret, verify.unwrap_or(true)).map_err(|e| match e {
+        rivex_utility::jwt::JWTError::ExpiredToken => Error::from_reason("expired"),
         _ => Error::from_reason(e.to_string()),
     })
 }
 
 #[napi]
 pub fn session_sign(data: Buffer, secret: Buffer) -> String {
-    rivex_http::crypto::session_sign(&data, &secret)
+    rivex_utility::session::SessionUtil::sign(&data, &secret)
 }
 
 #[napi]
 pub fn session_verify(token: String, secret: Buffer) -> Option<Buffer> {
-    rivex_http::crypto::session_verify(&token, &secret).map(Buffer::from)
+    rivex_utility::session::SessionUtil::verify(&token, &secret).map(Buffer::from)
 }
 
 #[napi]
 pub fn csrf_generate_token(secret: Buffer) -> String {
-    rivex_http::crypto::csrf_generate_token(&secret)
+    rivex_utility::session::SessionUtil::csrf_token(&secret)
 }
 
 #[napi]
 pub fn hmac_compare(a: String, b: String) -> bool {
-    rivex_http::crypto::constant_time_eq(&a, &b)
+    rivex_utility::crypto::CryptoUtil::constant_time_str_eq(&a, &b)
 }
 
 #[napi]
 pub fn md5_hex(data: Buffer) -> String {
-    rivex_http::crypto::md5_hex(&data)
+    rivex_utility::crypto::CryptoUtil::md5_hex(&data)
 }
 
 // ---------------------------------------------------------------------------
@@ -632,7 +632,7 @@ pub struct AcceptEntry {
 
 #[napi]
 pub fn parse_accept(header: String) -> Vec<AcceptEntry> {
-    rivex_http::negotiate::parse_accept(&header)
+    rivex_utility::Negotiate::parse_accept(&header)
         .into_iter()
         .map(|(media, q)| AcceptEntry {
             media,
@@ -644,7 +644,7 @@ pub fn parse_accept(header: String) -> Vec<AcceptEntry> {
 #[napi]
 pub fn best_match(header: String, available: Vec<String>) -> Option<String> {
     let refs: Vec<&str> = available.iter().map(|s| s.as_str()).collect();
-    rivex_http::negotiate::best_match(&header, &refs)
+    rivex_utility::Negotiate::best_match(&header, &refs)
 }
 
 // ---------------------------------------------------------------------------
@@ -705,7 +705,7 @@ pub fn format_sse_event(
 // Platform metrics (cross-language monitoring)
 // ---------------------------------------------------------------------------
 
-use rivex_http::platform_metrics as pm;
+use rivex_utility::metric as pm;
 
 #[napi(object)]
 pub struct JsRouteMetrics {
@@ -798,7 +798,7 @@ pub fn platform_grpc_observe(service: String, method: String, latency_ms: f64, i
 }
 
 #[napi(object)]
-pub struct JsGrpcMethodMetrics {
+pub struct JsGRPCMethodMetrics {
     pub service: String,
     pub method: String,
     pub calls: f64,
@@ -808,21 +808,21 @@ pub struct JsGrpcMethodMetrics {
 }
 
 #[napi(object)]
-pub struct JsGrpcMetrics {
+pub struct JsGRPCMetrics {
     pub total_calls: f64,
     pub total_errors: f64,
     pub uptime_seconds: f64,
-    pub methods: Vec<JsGrpcMethodMetrics>,
+    pub methods: Vec<JsGRPCMethodMetrics>,
 }
 
 #[napi]
-pub fn platform_grpc_metrics() -> JsGrpcMetrics {
+pub fn platform_grpc_metrics() -> JsGRPCMetrics {
     let s = pm::global().grpc.snapshot();
-    JsGrpcMetrics {
+    JsGRPCMetrics {
         total_calls: s.total_calls as f64,
         total_errors: s.total_errors as f64,
         uptime_seconds: s.uptime_seconds,
-        methods: s.methods.into_iter().map(|m| JsGrpcMethodMetrics {
+        methods: s.methods.into_iter().map(|m| JsGRPCMethodMetrics {
             service: m.service,
             method: m.method,
             calls: m.calls as f64,

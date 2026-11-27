@@ -1,12 +1,12 @@
 //! `Extension<T>` — extract per-request extensions set by middleware.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use std::sync::Arc;
 use crate::{extract::FromRequest, rejection::Rejection};
 
 /// Extract a reference/clone of a value stored in request extensions.
 ///
-/// Extensions are typically added by middleware (e.g. `JwtClaims`, `RequestContext`).
+/// Extensions are typically added by middleware (e.g. `JWTClaims`, `RequestId`).
 ///
 /// # Example
 /// ```rust,no_run
@@ -30,7 +30,7 @@ impl<T: Clone + Send + Sync + 'static> FromRequest for Extension<T> {
     type Rejection = Rejection;
 
     async fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         _state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         req.extension::<T>()

@@ -1,6 +1,6 @@
 //! Helper response types: Json, Html, Redirect, StatusResponse.
 
-use rivex_http::{HeaderValue, RivexResponse, StatusCode};
+use rivex_http::{HeaderValue, Response, StatusCode};
 use serde::Serialize;
 use super::into_response::IntoResponse;
 
@@ -8,8 +8,8 @@ use super::into_response::IntoResponse;
 pub struct Json<T>(pub T);
 
 impl<T: Serialize + Send> IntoResponse for Json<T> {
-    fn into_response(self) -> RivexResponse {
-        RivexResponse::json(StatusCode::OK, &self.0)
+    fn into_response(self) -> Response {
+        Response::json(StatusCode::OK, &self.0)
     }
 }
 
@@ -17,8 +17,8 @@ impl<T: Serialize + Send> IntoResponse for Json<T> {
 pub struct Html<T>(pub T);
 
 impl<T: AsRef<str> + Send> IntoResponse for Html<T> {
-    fn into_response(self) -> RivexResponse {
-        RivexResponse::html(StatusCode::OK, self.0.as_ref())
+    fn into_response(self) -> Response {
+        Response::html(StatusCode::OK, self.0.as_ref())
     }
 }
 
@@ -45,8 +45,8 @@ impl Redirect {
 }
 
 impl IntoResponse for Redirect {
-    fn into_response(self) -> RivexResponse {
-        let mut resp = RivexResponse::new(self.status);
+    fn into_response(self) -> Response {
+        let mut resp = Response::new(self.status);
         if let Ok(val) = HeaderValue::from_str(&self.location) {
             resp.headers.insert(http::header::LOCATION, val);
         }
@@ -61,7 +61,7 @@ pub struct StatusResponse<T> {
 }
 
 impl<T: IntoResponse> IntoResponse for StatusResponse<T> {
-    fn into_response(self) -> RivexResponse {
+    fn into_response(self) -> Response {
         let mut resp = self.body.into_response();
         resp.status = self.status;
         resp

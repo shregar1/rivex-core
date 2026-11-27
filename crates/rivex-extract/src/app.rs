@@ -81,15 +81,15 @@ impl<S: Send + Sync + 'static> App<S> {
 
     /// Attach OpenAPI spec generation and auto-serve `/openapi.json`.
     pub fn openapi(mut self, title: &str, version: &str) -> Self {
-        let mut builder = rivex_openapi::OpenApiBuilder::new(title, version);
+        let mut builder = rivex_extras::openapi::OpenAPIBuilder::new(title, version);
         builder = builder.path_operation(
             "/openapi.json",
             "GET",
-            rivex_openapi::builder::simple_operation("OpenAPI Specification"),
+            rivex_extras::openapi::builder::simple_operation("OpenAPI Specification"),
         );
         let spec = builder.build();
         if let Ok(json_str) = serde_json::to_string(&spec) {
-            let mut resp = rivex_http::RivexResponse::new(rivex_http::StatusCode::OK);
+            let mut resp = rivex_http::Response::new(rivex_http::StatusCode::OK);
             resp.body = bytes::Bytes::from(json_str);
             resp.headers.insert(
                 http::header::CONTENT_TYPE,

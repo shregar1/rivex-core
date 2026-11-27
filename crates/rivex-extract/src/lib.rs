@@ -26,7 +26,7 @@ pub mod test_client;
 pub mod validation;
 
 pub use app::App;
-pub use error::ApiError;
+pub use error::APIError;
 pub use test_client::{TestClient, TestResponse};
 pub use validation::{Validate, ValidatedJson};
 
@@ -63,8 +63,8 @@ pub mod prelude {
     pub use crate::response::into_response::IntoResponse;
     pub use crate::response::json::{Html, Json as JsonResponse, Redirect, StatusResponse};
     pub use crate::app::App;
-    pub use crate::error::ApiError;
+    pub use crate::error::APIError;
     pub use crate::rejection::Rejection;
     pub use crate::validation::{Validate, ValidatedJson};
-    pub use rivex_http::{RivexRequest, RivexResponse, StatusCode};
+    pub use rivex_http::{Request, Response, StatusCode};
 }

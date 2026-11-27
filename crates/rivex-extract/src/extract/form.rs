@@ -1,6 +1,6 @@
 //! `Form<T>` — deserialize URL-encoded form body into a typed struct.
 
-use rivex_http::RivexRequest;
+use rivex_http::Request;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use percent_encoding::percent_decode_str;
@@ -54,7 +54,7 @@ impl<T: DeserializeOwned + Send> FromRequest for Form<T> {
     type Rejection = Rejection;
 
     async fn from_request(
-        req: &RivexRequest,
+        req: &Request,
         _state: &Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<Self, Self::Rejection> {
         let ct = req.content_type().unwrap_or("").to_ascii_lowercase();

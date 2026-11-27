@@ -1,6 +1,6 @@
 use crate::abstraction::ConstantTrait;
 
-use crate::http::abstraction::HTTPConstantTrait;
+use crate::protocol::http::abstraction::HTTPConstantTrait;
 
 pub struct HTTPMessage;
 

@@ -105,8 +105,8 @@ test('parseCookies', () => {
   assert(cookies.baz === 'qux');
 });
 
-test('buildSetCookie', () => {
-  const cookie = rivex.buildSetCookie('session', 'abc123', {
+test('buildCookie', () => {
+  const cookie = rivex.buildCookie('session', 'abc123', {
     path: '/',
     maxAge: 3600,
     secure: true,
@@ -114,7 +114,7 @@ test('buildSetCookie', () => {
   });
   assert(cookie.includes('session=abc123'));
   assert(cookie.includes('Secure'));
-  assert(cookie.includes('HttpOnly'));
+  assert(cookie.includes('HTTPOnly'));
 });
 
 test('parseAccept', () => {

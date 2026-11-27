@@ -3,7 +3,7 @@ use http::{Extensions, HeaderMap, Method, Uri};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-pub struct RivexRequest {
+pub struct Request {
     pub method: Method,
     pub uri: Uri,
     pub headers: HeaderMap,
@@ -13,7 +13,7 @@ pub struct RivexRequest {
     extensions: Extensions,
 }
 
-impl RivexRequest {
+impl Request {
     pub fn new(method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Self {
         Self {
             method,
@@ -87,14 +87,14 @@ pub fn mint_urn() -> String {
         .unwrap_or(0);
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     let suffix = format!("{:x}{:x}", ms.rotate_left(11) ^ count, count.rotate_left(7));
-    format!("urn:rivex:{ms:x}:{suffix}")
+    format!("urn:{ms:x}:{suffix}")
 }
 
 /// Mint a reference URN — the secondary identifier an audited
 /// mutation attaches to itself (e.g. ``"order:create:42"``).
 /// Caller passes their own domain tag.
 pub fn mint_reference_urn(domain: &str, identifier: &str) -> String {
-    format!("urn:rivex:ref:{domain}:{identifier}")
+    format!("urn:ref:{domain}:{identifier}")
 }
 
 #[cfg(test)]
@@ -105,8 +105,8 @@ mod tests {
     use std::collections::HashMap;
     use std::net::SocketAddr;
 
-    fn make_request(method: Method, uri: &str) -> RivexRequest {
-        RivexRequest::new(
+    fn make_request(method: Method, uri: &str) -> Request {
+        Request::new(
             method,
             uri.parse::<Uri>().unwrap(),
             HeaderMap::new(),
@@ -144,7 +144,7 @@ mod tests {
     fn test_header_returns_value() {
         let mut headers = HeaderMap::new();
         headers.insert("x-custom", HeaderValue::from_static("my-value"));
-        let req = RivexRequest::new(Method::GET, "/".parse().unwrap(), headers, Bytes::new());
+        let req = Request::new(Method::GET, "/".parse().unwrap(), headers, Bytes::new());
         assert_eq!(req.header("x-custom"), Some("my-value"));
     }
 
@@ -158,7 +158,7 @@ mod tests {
     fn test_content_type() {
         let mut headers = HeaderMap::new();
         headers.insert("content-type", HeaderValue::from_static("application/json"));
-        let req = RivexRequest::new(Method::POST, "/".parse().unwrap(), headers, Bytes::new());
+        let req = Request::new(Method::POST, "/".parse().unwrap(), headers, Bytes::new());
         assert_eq!(req.content_type(), Some("application/json"));
     }
 
@@ -166,7 +166,7 @@ mod tests {
     fn test_content_length() {
         let mut headers = HeaderMap::new();
         headers.insert("content-length", HeaderValue::from_static("42"));
-        let req = RivexRequest::new(Method::GET, "/".parse().unwrap(), headers, Bytes::new());
+        let req = Request::new(Method::GET, "/".parse().unwrap(), headers, Bytes::new());
         assert_eq!(req.content_length(), Some(42));
     }
 

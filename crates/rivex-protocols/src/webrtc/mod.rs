@@ -11,11 +11,11 @@ pub struct SignalMessage {
     pub sdp_or_candidate: String,
 }
 
-pub struct WebRtcSignaling {
+pub struct WebRTCSignaling {
     sessions: Arc<Mutex<HashMap<String, Vec<tokio::sync::mpsc::UnboundedSender<SignalMessage>>>>>,
 }
 
-impl WebRtcSignaling {
+impl WebRTCSignaling {
     pub fn new() -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -37,7 +37,7 @@ impl WebRtcSignaling {
     }
 }
 
-impl Default for WebRtcSignaling {
+impl Default for WebRTCSignaling {
     fn default() -> Self {
         Self::new()
     }

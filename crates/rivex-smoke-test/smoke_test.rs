@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use rivex_http::{RivexResponse, StatusCode};
-use rivex_routing::{ConstRouter, Router};
+use rivex_http::{Response, StatusCode};
+use rivex_extras::routing::{ConstRouter, Router};
 use rivex_server::HandlerResponse;
 use rivex_server::sync_server::{serve_sync, SyncHandlerFn, SyncServerState};
 
@@ -33,7 +33,7 @@ fn main() {
                     .and_then(|v| v.parse::<i64>().ok())
                     .unwrap_or(0);
                 let body = format!(r#"{{"id":{id}}}"#);
-                let mut resp = RivexResponse::new(StatusCode::OK);
+                let mut resp = Response::new(StatusCode::OK);
                 resp.headers.insert(
                     http::header::CONTENT_TYPE,
                     http::HeaderValue::from_static("application/json"),
@@ -48,7 +48,7 @@ fn main() {
             "GET",
             "/notfound",
             Arc::new(|_| {
-                HandlerResponse::Full(RivexResponse::error(
+                HandlerResponse::Full(Response::error(
                     StatusCode::NOT_FOUND,
                     "Not Found",
                 ))
@@ -58,7 +58,7 @@ fn main() {
 
     // Const router for /ping — the optimized fast path
     let mut const_router = ConstRouter::new();
-    let mut ping = RivexResponse::new(StatusCode::OK);
+    let mut ping = Response::new(StatusCode::OK);
     ping.headers.insert(
         http::header::CONTENT_TYPE,
         http::HeaderValue::from_static("application/json"),

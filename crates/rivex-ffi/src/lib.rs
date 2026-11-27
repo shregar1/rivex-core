@@ -35,8 +35,8 @@ use std::sync::Arc;
 
 use ::ulid as ulid_crate;
 
-use rivex_http::{BoxFuture, RivexRequest, RivexResponse, StatusCode};
-use rivex_routing::convert_path_pattern;
+use rivex_http::{BoxFuture, Request, Response, StatusCode};
+use rivex_extras::routing::convert_path_pattern;
 use rivex_server::{HandlerFn, Server, ServerConfig};
 
 use convert::{
@@ -303,12 +303,12 @@ pub unsafe extern "C" fn rivex_server_run(
 /// synchronous C callback.
 ///
 /// The handler:
-/// 1. Converts the incoming [`RivexRequest`] to a C-friendly
+/// 1. Converts the incoming [`Request`] to a C-friendly
 ///    [`RivexRequestData`].
 /// 2. Spawns the blocking callback on `tokio::task::spawn_blocking` so it
 ///    does not block the Tokio reactor.
 /// 3. Converts the returned [`RivexResponseData`] back into a
-///    [`RivexResponse`] and frees the C structs.
+///    [`Response`] and frees the C structs.
 fn make_handler(
     callback: HandlerCallback,
     user_data: UserDataPtr,
@@ -316,7 +316,7 @@ fn make_handler(
 ) -> HandlerFn {
     // Both callback (a plain fn pointer) and UserDataPtr are Copy + Send + Sync.
     Arc::new(
-        move |request: RivexRequest| -> BoxFuture<'static, rivex_server::HandlerResponse> {
+        move |request: Request| -> BoxFuture<'static, rivex_server::HandlerResponse> {
             let cb = callback;
             let ud = user_data;
             let default_sc = default_status;
@@ -331,7 +331,7 @@ fn make_handler(
                     Ok(resp) => rivex_server::HandlerResponse::Full(resp),
                     Err(e) => {
                         eprintln!("rivex-ffi: handler task panicked: {}", e);
-                        rivex_server::HandlerResponse::Full(RivexResponse::internal_error())
+                        rivex_server::HandlerResponse::Full(Response::internal_error())
                     }
                 }
             })
@@ -347,8 +347,8 @@ fn invoke_c_handler(
     cb: HandlerCallback,
     ud: UserDataPtr,
     default_sc: u16,
-    request: RivexRequest,
-) -> RivexResponse {
+    request: Request,
+) -> Response {
     // Convert the Rust request to a C struct.
     let c_request = rivex_request_to_c(&request);
 
@@ -361,7 +361,7 @@ fn invoke_c_handler(
     if c_response.is_null() {
         // Callback returned null -- synthesise a default response.
         let status = StatusCode::from_u16(default_sc).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        return RivexResponse::new(status);
+        return Response::new(status);
     }
 
     // Copy the response into Rust types.
@@ -519,7 +519,7 @@ pub unsafe extern "C" fn rivex_jwt_encode(
     } else {
         None
     };
-    match rivex_http::crypto::jwt_encode(payload, secret_str, exp) {
+    match rivex_utility::jwt::JwtUtil::encode(payload, secret_str, exp) {
         Ok(token) => CString::new(token).unwrap_or_default().into_raw(),
         Err(_) => ptr::null_mut(),
     }
@@ -542,7 +542,7 @@ pub unsafe extern "C" fn rivex_jwt_decode(
         Ok(s) => s,
         Err(_) => return ptr::null_mut(),
     };
-    match rivex_http::crypto::jwt_decode(token_str, secret_str, verify != 0) {
+    match rivex_utility::jwt::JwtUtil::decode(token_str, secret_str, verify != 0) {
         Ok(payload) => CString::new(payload).unwrap_or_default().into_raw(),
         Err(_) => ptr::null_mut(),
     }
@@ -560,7 +560,7 @@ pub unsafe extern "C" fn rivex_session_sign(
     }
     let data_slice = std::slice::from_raw_parts(data, data_len);
     let secret_slice = std::slice::from_raw_parts(secret, secret_len);
-    let signed = rivex_http::crypto::session_sign(data_slice, secret_slice);
+    let signed = rivex_utility::session::SessionUtil::sign(data_slice, secret_slice);
     CString::new(signed).unwrap_or_default().into_raw()
 }
 
@@ -581,7 +581,7 @@ pub unsafe extern "C" fn rivex_session_verify(
         Err(_) => return ptr::null_mut(),
     };
     let secret_slice = std::slice::from_raw_parts(secret, secret_len);
-    match rivex_http::crypto::session_verify(token_str, secret_slice) {
+    match rivex_utility::session::SessionUtil::verify(token_str, secret_slice) {
         Some(data) => {
             *out_len = data.len();
             let boxed = data.into_boxed_slice();
@@ -600,7 +600,7 @@ pub unsafe extern "C" fn rivex_csrf_generate_token(
         return ptr::null_mut();
     }
     let secret_slice = std::slice::from_raw_parts(secret, secret_len);
-    let token = rivex_http::crypto::csrf_generate_token(secret_slice);
+    let token = rivex_utility::session::SessionUtil::csrf_token(secret_slice);
     CString::new(token).unwrap_or_default().into_raw()
 }
 
@@ -617,7 +617,7 @@ pub unsafe extern "C" fn rivex_hmac_compare(a: *const c_char, b: *const c_char) 
         Ok(s) => s,
         Err(_) => return 0,
     };
-    if rivex_http::crypto::constant_time_eq(a_str, b_str) {
+    if rivex_utility::crypto::CryptoUtil::constant_time_str_eq(a_str, b_str) {
         1
     } else {
         0
@@ -630,7 +630,7 @@ pub unsafe extern "C" fn rivex_md5_hex(data: *const u8, data_len: usize) -> *mut
         return ptr::null_mut();
     }
     let data_slice = std::slice::from_raw_parts(data, data_len);
-    let hex = rivex_http::crypto::md5_hex(data_slice);
+    let hex = rivex_utility::crypto::CryptoUtil::md5_hex(data_slice);
     CString::new(hex).unwrap_or_default().into_raw()
 }
 
@@ -662,7 +662,7 @@ pub unsafe extern "C" fn rivex_best_match(
             }
         })
         .collect();
-    match rivex_http::negotiate::best_match(header_str, &avail_strs) {
+    match rivex_utility::Negotiate::best_match(header_str, &avail_strs) {
         Some(m) => CString::new(m).unwrap_or_default().into_raw(),
         None => ptr::null_mut(),
     }
@@ -780,7 +780,7 @@ pub unsafe extern "C" fn rivex_build_set_cookie(
         Ok(s) => s,
         Err(_) => return ptr::null_mut(),
     };
-    let mut cookie = rivex_http::SetCookie::new(n, v);
+    let mut cookie = rivex_http::Cookie::new(n, v);
     if max_age >= 0 {
         cookie = cookie.max_age(max_age);
     }
@@ -1491,7 +1491,8 @@ pub unsafe extern "C" fn rivex_webhook_verify(
         Ok(s) => s,
         Err(_) => return 0,
     };
-    match rivex_http::crypto::webhook_verify(payload_slice, sig_str, secret_slice, provider_str, tolerance) {
+    let result = rivex_utility::webhook::WebhookVerifier::verify(payload_slice, sig_str, secret_slice, provider_str, tolerance);
+    match result {
         Ok(true) => 1,
         _ => 0,
     }
@@ -1578,7 +1579,7 @@ pub unsafe extern "C" fn rivex_generate_asyncapi(
     } else {
         Some(CStr::from_ptr(description).to_str().unwrap_or(""))
     };
-    let spec = rivex_asyncapi::generate_asyncapi(t, v, desc, &[], vec![]);
+    let spec = rivex_extras::asyncapi::generate_asyncapi(t, v, desc, &[], vec![]);
     let json = serde_json::to_string(&spec).unwrap_or_default();
     CString::new(json).unwrap_or_default().into_raw()
 }
@@ -1598,7 +1599,7 @@ pub unsafe extern "C" fn rivex_build_asyncapi_html(
     }
     let u = CStr::from_ptr(url).to_str().unwrap_or("");
     let t = CStr::from_ptr(title).to_str().unwrap_or("");
-    let html = rivex_asyncapi::build_asyncapi_html(u, t);
+    let html = rivex_extras::asyncapi::build_asyncapi_html(u, t);
     CString::new(html).unwrap_or_default().into_raw()
 }
 

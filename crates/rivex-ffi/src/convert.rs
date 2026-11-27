@@ -9,7 +9,7 @@ use std::os::raw::c_char;
 use std::ptr;
 
 use rivex_http::{
-    Bytes, HeaderMap, HeaderName, HeaderValue, RivexRequest, RivexResponse, StatusCode,
+    Bytes, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode,
 };
 
 use crate::{RivexHeaderPair, RivexKeyValue, RivexRequestData, RivexResponseData};
@@ -49,14 +49,14 @@ pub(crate) unsafe fn free_c_str(ptr: *const c_char) {
 }
 
 // ---------------------------------------------------------------------------
-// RivexRequest  ->  RivexRequestData  (Rust -> C)
+// Request  ->  RivexRequestData  (Rust -> C)
 // ---------------------------------------------------------------------------
 
-/// Convert a [`RivexRequest`] into a heap-allocated [`RivexRequestData`] that
+/// Convert a [`Request`] into a heap-allocated [`RivexRequestData`] that
 /// can be passed across the C boundary.  Every pointer inside the struct is
 /// individually heap-allocated so that [`free_request_data`] can free them
 /// independently.
-pub(crate) fn rivex_request_to_c(request: &RivexRequest) -> *mut RivexRequestData {
+pub(crate) fn rivex_request_to_c(request: &Request) -> *mut RivexRequestData {
     let method = str_to_c(request.method.as_str());
     let path = str_to_c(request.path());
     let query_string = str_to_c(request.query_string());
@@ -179,16 +179,16 @@ pub(crate) unsafe fn free_request_data(data: *mut RivexRequestData) {
 }
 
 // ---------------------------------------------------------------------------
-// RivexResponseData  ->  RivexResponse  (C -> Rust)
+// RivexResponseData  ->  Response  (C -> Rust)
 // ---------------------------------------------------------------------------
 
 /// Convert a [`RivexResponseData`] produced by the C handler callback back
-/// into a Rust [`RivexResponse`].  This copies all data out of the C struct
+/// into a Rust [`Response`].  This copies all data out of the C struct
 /// so the caller is free to deallocate it afterwards.
 ///
 /// # Safety
 /// All pointers inside `data` must be valid for the stated lengths.
-pub(crate) unsafe fn c_response_to_rivex(data: &RivexResponseData) -> RivexResponse {
+pub(crate) unsafe fn c_response_to_rivex(data: &RivexResponseData) -> Response {
     let status =
         StatusCode::from_u16(data.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
 
@@ -218,7 +218,7 @@ pub(crate) unsafe fn c_response_to_rivex(data: &RivexResponseData) -> RivexRespo
         }
     }
 
-    let mut response = RivexResponse::new(status).with_body(body);
+    let mut response = Response::new(status).with_body(body);
     for (name, value) in headers.iter() {
         response.headers.append(name.clone(), value.clone());
     }
@@ -292,7 +292,7 @@ pub(crate) unsafe fn free_response_data(data: *mut RivexResponseData) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rivex_http::{Bytes, HeaderMap, HeaderName, HeaderValue, Method, RivexRequest};
+    use rivex_http::{Bytes, HeaderMap, HeaderName, HeaderValue, Method, Request};
     use std::collections::HashMap;
 
     #[test]
@@ -321,7 +321,7 @@ mod tests {
         );
         let mut path_params = HashMap::new();
         path_params.insert("id".to_string(), "42".to_string());
-        let request = RivexRequest::new(
+        let request = Request::new(
             Method::POST,
             "/users/42?verbose=true".parse().unwrap(),
             headers,

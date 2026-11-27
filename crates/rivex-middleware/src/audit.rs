@@ -1,29 +1,17 @@
-//! Audit logging middleware.
-//!
-//! Emits a structured log line per request describing **who** performed
-//! the action, **what** they did, and the outcome. Designed to be
-//! separate from the access-log middleware (which only records method
-//! / path / status / latency) so audit data can be sent to a different
-//! sink (compliance database, SIEM) without polluting access logs.
-//!
-//! Output is one JSON object per line. Schema:
-//!
-//! ```text
-//! {"ts": <unix_seconds>, "request_id": "...", "subject": "...",
-//!  "method": "POST", "path": "/api/orders",
-//!  "status": 201, "duration_ms": 12, "tenant_id": "acme",
-//!  "remote": "10.0.0.1", "outcome": "allow"}
-//! ```
-//!
-//! The middleware reads the subject from a configurable header
-//! (default `X-Subject-Id`). When no upstream middleware populated
-//! the request id / tenant extensions, those fields are omitted
-//! from the log line (rather than emitted as empty strings).
+//! Audit logging trait interfaces and abstractions.
 
-use crate::constants::{HttpHeader, HttpStatus};
+
+/// Trait for audit logging middleware components.
+pub trait AuditMiddlewareTrait: MiddlewareTrait {
+    /// Identifies the audit sink (e.g. "audit_logger").
+    fn audit_kind(&self) -> &'static str;
+}
+
+use crate::abstraction::MiddlewareTrait;
 use crate::pipeline::{Middleware, Next};
-use crate::request_context::RequestContext;
-use rivex_http::{BoxFuture, RivexRequest, RivexResponse};
+use crate::request::{CorrelationId, RequestId};
+use rivex_constant::{RequestHeader, ResponseStatusCode};
+use rivex_http::{BoxFuture, Request, Response};
 use serde_json::json;
 use std::time::Instant;
 
@@ -38,7 +26,7 @@ impl AuditOutcome {
     fn classify(status: u16) -> Self {
         if (200..300).contains(&status) {
             Self::Allow
-        } else if status == HttpStatus::UNAUTHORIZED || status == HttpStatus::FORBIDDEN {
+        } else if status == ResponseStatusCode::UNAUTHORIZED || status == ResponseStatusCode::FORBIDDEN {
             Self::Deny
         } else {
             Self::Error
@@ -63,7 +51,7 @@ pub struct AuditLoggerConfig {
 impl Default for AuditLoggerConfig {
     fn default() -> Self {
         Self {
-            subject_header: HttpHeader::X_SUBJECT_ID.to_string(),
+            subject_header: RequestHeader::X_SUBJECT_ID.to_string(),
         }
     }
 }
@@ -91,12 +79,24 @@ impl Default for AuditLoggerMiddleware {
     }
 }
 
+impl MiddlewareTrait for AuditLoggerMiddleware {
+    fn middleware_kind(&self) -> &'static str {
+        "audit_logger"
+    }
+}
+
+impl AuditMiddlewareTrait for AuditLoggerMiddleware {
+    fn audit_kind(&self) -> &'static str {
+        "audit_logger"
+    }
+}
+
 impl Middleware for AuditLoggerMiddleware {
     fn process<'a>(
         &'a self,
-        request: RivexRequest,
+        request: Request,
         next: Next<'a>,
-    ) -> BoxFuture<'a, RivexResponse> {
+    ) -> BoxFuture<'a, Response> {
         let started = Instant::now();
 
         // Snapshot all request-derived audit fields BEFORE the
@@ -110,11 +110,11 @@ impl Middleware for AuditLoggerMiddleware {
             .map(str::to_string);
 
         let request_id = request
-            .extension::<RequestContext>()
-            .map(|ctx| ctx.request_id.clone());
-        let tenant_id = request
-            .extension::<RequestContext>()
-            .and_then(|ctx| ctx.tenant_id.clone());
+            .extension::<RequestId>()
+            .map(|rid| rid.0.clone());
+        let correlation_id = request
+            .extension::<CorrelationId>()
+            .map(|cid| cid.0.clone());
         let method = request.method.clone();
         let path = request.path().to_string();
         let remote = request
@@ -124,11 +124,11 @@ impl Middleware for AuditLoggerMiddleware {
 
         Box::pin(async move {
             let response = next.run(request).await;
-            emit_audit_record(
+            AuditRecorder::emit(
                 &response,
                 subject.as_deref(),
                 request_id.as_deref(),
-                tenant_id.as_deref(),
+                correlation_id.as_deref(),
                 &method,
                 &path,
                 &remote,
@@ -139,53 +139,61 @@ impl Middleware for AuditLoggerMiddleware {
     }
 }
 
-fn emit_audit_record(
-    response: &RivexResponse,
-    subject: Option<&str>,
-    request_id: Option<&str>,
-    tenant_id: Option<&str>,
-    method: &http::Method,
-    path: &str,
-    remote: &str,
-    started: Instant,
-) {
-    let duration_ms = started.elapsed().as_millis() as u64;
-    let status = response.status.as_u16();
-    let outcome = AuditOutcome::classify(status);
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+/// Helper that emits structured audit log lines.
+pub struct AuditRecorder;
 
-    let mut obj = json!({
-        "ts": ts,
-        "subject": subject.unwrap_or("anonymous"),
-        "method": method.as_str(),
-        "path": path,
-        "status": status,
-        "duration_ms": duration_ms,
-        "remote": remote,
-        "outcome": outcome.as_str(),
-    });
-    if let Some(rid) = request_id {
-        obj["request_id"] = json!(rid);
+impl AuditRecorder {
+    /// Build and emit a single JSON audit record from the
+    /// supplied request/response fields.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit(
+        response: &Response,
+        subject: Option<&str>,
+        request_id: Option<&str>,
+        correlation_id: Option<&str>,
+        method: &http::Method,
+        path: &str,
+        remote: &str,
+        started: Instant,
+    ) {
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let status = response.status.as_u16();
+        let outcome = AuditOutcome::classify(status);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let mut obj = json!({
+            "ts": ts,
+            "subject": subject.unwrap_or("anonymous"),
+            "method": method.as_str(),
+            "path": path,
+            "status": status,
+            "duration_ms": duration_ms,
+            "remote": remote,
+            "outcome": outcome.as_str(),
+        });
+        if let Some(rid) = request_id {
+            obj["request_id"] = json!(rid);
+        }
+        if let Some(cid) = correlation_id {
+            obj["correlation_id"] = json!(cid);
+        }
+        let line = obj.to_string();
+        tracing::info!(target: "rivex::audit", "{}", line);
     }
-    if let Some(tid) = tenant_id {
-        obj["tenant_id"] = json!(tid);
-    }
-    let line = obj.to_string();
-    tracing::info!(target: "rivex::audit", "{}", line);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pipeline::Next;
-    use rivex_http::{Bytes, Method, RivexRequest, RivexResponse, StatusCode, Uri};
+    use rivex_http::{Bytes, Method, Request, Response, StatusCode};
     use std::time::Duration;
 
-    fn make_request(method: Method, path: &str) -> RivexRequest {
-        RivexRequest::new(
+    fn make_request(method: Method, path: &str) -> Request {
+        Request::new(
             method,
             path.parse().unwrap(),
             Default::default(),
@@ -195,12 +203,12 @@ mod tests {
 
     fn endpoint(
         status: StatusCode,
-    ) -> impl Fn(RivexRequest) -> rivex_http::BoxFuture<'static, RivexResponse> + Send + Sync
+    ) -> impl Fn(Request) -> rivex_http::BoxFuture<'static, Response> + Send + Sync
     {
         move |_| {
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(1)).await;
-                RivexResponse::new(status)
+                Response::new(status)
             })
         }
     }
